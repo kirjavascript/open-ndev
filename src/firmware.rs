@@ -3,6 +3,7 @@ use crate::usb;
 use crate::{NdevError, Result, NDEV_DI_PID, NDEV_EXI_PID, NDEV_VID};
 use log::info;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -12,7 +13,13 @@ const EXI_FX2_FIRMWARE: &str = "EXITOUSB_fx2.bin";
 const EXI_FX2_FIRMWARE_V2: &str = "MREXI_fx2.bin";
 const EXI_FPGA_FIRMWARE: &str = "EXITOUSB_fpga.bin";
 
-const FX2_REENUM_POLL_INTERVAL: Duration = Duration::from_millis(50);
+static STOCK_FW: AtomicBool = AtomicBool::new(false);
+
+/// Opt out before starting any USB workers. Applies to all automatic uploads in this process.
+pub fn use_stock_firmware() {
+    STOCK_FW.store(true, Ordering::Relaxed);
+}
+
 const FX2_REENUM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn find_firmware_dir(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -59,15 +66,36 @@ fn load_firmware_file(dir: &Path, name: &str) -> Result<Vec<u8>> {
     })
 }
 
-fn fast_fpga_clock(data: &mut [u8]) {
+fn prepare_fx2(data: &mut [u8], stock: bool) -> Duration {
+    if stock {
+        Duration::from_millis(50)
+    } else {
+        optimise_fx2(data);
+        Duration::from_millis(10)
+    }
+}
+
+fn optimise_fx2(data: &mut [u8]) {
     use sha1::{Digest, Sha1};
 
     // The relative jump returns to the byte counter in these two FX2 builds only.
-    let offset = match format!("{:x}", Sha1::digest(&*data)).as_str() {
-        "885f9b9ca4b11cc3c778886bc690af4a87475841" => 0x10f4, // DI
-        "1a46e8e12d6d9c7347bd40d750c18f40d6c3c039" => 0x12fb, // MrEXI
+    let digest = format!("{:x}", Sha1::digest(&*data));
+    let (usb_delay, fpga_init, offset, fpga_done) = match digest.as_str() {
+        "885f9b9ca4b11cc3c778886bc690af4a87475841" => {
+            (0x361, [0x1067, 0x1072, 0x107d], 0x10f4, 0x1129) // DI
+        }
+        "1a46e8e12d6d9c7347bd40d750c18f40d6c3c039" => {
+            (0x53d, [0x126e, 0x1279, 0x1284], 0x12fb, 0x1330) // MrEXI
+        }
         _ => return,
     };
+    // Shorten only the fixed waits, not the FPGA readiness checks or verification.
+    data[usb_delay..usb_delay + 2].copy_from_slice(&500u16.to_be_bytes());
+    for delay in fpga_init {
+        data[delay] = 20;
+    }
+    data[fpga_done] = 20;
+
     // AUTODAT1 advances on read. Shift two bits per iteration from A, LSB first.
     let code = &mut data[offset..offset + 32];
     code.fill(0);
@@ -81,7 +109,7 @@ fn fast_fpga_clock(data: &mut [u8]) {
 }
 
 fn load_fx2(mut dev: usb::UsbDevice, mut data: Vec<u8>) -> Result<usb::UsbDevice> {
-    fast_fpga_clock(&mut data);
+    let poll = prepare_fx2(&mut data, STOCK_FW.load(Ordering::Relaxed));
     let (vid, pid, bus) = (dev.vid, dev.pid, dev.bus_number);
     let port = dev.port_path.clone();
     let revision = dev.bcd_device >> 8;
@@ -94,7 +122,7 @@ fn load_fx2(mut dev: usb::UsbDevice, mut data: Vec<u8>) -> Result<usb::UsbDevice
 
     let start = std::time::Instant::now();
     while start.elapsed() < FX2_REENUM_TIMEOUT {
-        thread::sleep(FX2_REENUM_POLL_INTERVAL);
+        thread::sleep(poll);
         if let Ok(ready) = usb::open_by_port_path(vid, pid, bus, &port) {
             // The bootloader can still be visible before USB re-enumeration.
             if ready.bcd_device >> 8 == revision && !ready.needs_fx2_firmware() {
@@ -274,15 +302,17 @@ mod tests {
         for (stock, expected) in [
             (
                 include_bytes!("../firmware/DITOUSB_fx2.bin").as_slice(),
-                "88847ee0ca84287005eb09065d2373004daa2604",
+                "8392720839fb167ecb23a9145cac4788916256a1",
             ),
             (
                 include_bytes!("../firmware/MREXI_fx2.bin").as_slice(),
-                "89d3bf0dac60d2e216c96030f207237558f8ff47",
+                "a958422eaf7a270d54f96db96113d2742df63a33",
             ),
         ] {
             let mut data = stock.to_vec();
-            fast_fpga_clock(&mut data);
+            assert_eq!(prepare_fx2(&mut data, true), Duration::from_millis(50));
+            assert_eq!(data, stock);
+            assert_eq!(prepare_fx2(&mut data, false), Duration::from_millis(10));
             assert_eq!(format!("{:x}", Sha1::digest(&data)), expected);
         }
     }
@@ -293,7 +323,7 @@ mod tests {
         custom[0] ^= 1;
         for original in [&custom, include_bytes!("../firmware/EXITOUSB_fx2.bin")] {
             let mut data = *original;
-            fast_fpga_clock(&mut data);
+            optimise_fx2(&mut data);
             assert_eq!(&data, original);
         }
     }

@@ -15,6 +15,7 @@ fn usage(prog: &str) {
     eprintln!("  -d <index>         DI device index (default: 0)");
     eprintln!("  -f <dir>           Firmware directory");
     eprintln!("  --no-fw            Skip automatic firmware upload");
+    eprintln!("  --stock-fw         Upload FX2 firmware unchanged");
     eprintln!("  --ndev-offset      Apply 32KB offset for NDEV disc images (auto-detect)");
     eprintln!("  -v                 Verbose output");
     eprintln!("  -h                 Show this help");
@@ -63,6 +64,7 @@ fn main() {
                 firmware_dir = Some(PathBuf::from(&args[i]));
             }
             "--no-fw" => skip_firmware = true,
+            "--stock-fw" => firmware::use_stock_firmware(),
             "-v" => verbose = true,
             "-h" | "--help" => {
                 usage(&args[0]);

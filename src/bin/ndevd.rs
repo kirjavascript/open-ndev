@@ -194,7 +194,7 @@ fn main() -> ndev::Result<()> {
     let mut preview = None;
     let mut http = None;
     let mut origin = None;
-    let usage = "Usage: ndevd [--attach | --preview <tile>] [--http 127.0.0.1:8080 [--origin https://host]] [-v] [-f firmware] [--hbc hbc-launch.dol] <folder>";
+    let usage = "Usage: ndevd [--attach | --preview <tile>] [--http 127.0.0.1:8080 [--origin https://host]] [-v] [--stock-fw] [-f firmware] [--hbc hbc-launch.dol] <folder>";
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -203,6 +203,7 @@ fn main() -> ndev::Result<()> {
         };
         match arg.to_str() {
             Some("-v") => verbose = true,
+            Some("--stock-fw") => firmware::use_stock_firmware(),
             Some("--http") => {
                 http = Some(
                     path()?

@@ -20,6 +20,7 @@ fn usage(prog: &str) {
     eprintln!("  -d <index>         Device index (default: 0)");
     eprintln!("  -f <dir>           Firmware directory (for auto-init)");
     eprintln!("  --no-fw            Skip automatic firmware upload");
+    eprintln!("  --stock-fw         Upload FX2 firmware unchanged");
     eprintln!("  -v                 Verbose output");
 }
 
@@ -68,6 +69,7 @@ fn parse_args() -> Opts {
                 firmware_dir = Some(PathBuf::from(&args[i]));
             }
             "--no-fw" => skip_firmware = true,
+            "--stock-fw" => firmware::use_stock_firmware(),
             "-v" => verbose = true,
             "-h" | "--help" => {
                 usage(&args[0]);

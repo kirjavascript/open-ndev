@@ -49,6 +49,8 @@ You can start the host or the NDEV first. Leave `ndevd` running. It watches the 
 - **Homebrew:** name GameCube executables `*.gc.dol`. Other DOLs and ELFs run in Wii mode. Use `--hbc /path/to/hbc-launch.dol` for a Homebrew Channel tile.
 - **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](dashboard.md).
 
+If you have boot problems, start `ndevd` with `--stock-fw` and hard power cycle the NDEV. This uploads the FX2 files unchanged and restores the original 50 ms USB polling interval. It also works with `ndev-run`, `ndev-odem`, `ndev-ctl` and `ndev-debug`. Unlike `--no-fw`, it still initialises the hardware.
+
 Use `--attach` only when restarting the daemon with the menu already visible.
 
 If you change the Wii client, run `sh launcher/build.sh` with devkitPro's Wii toolchain and `rvthtool` installed, then rebuild `ndevd`. This updates `launcher/menu.elf` and the embedded disc data in `launcher/menu.bin`. To regenerate just the disc from the existing ELF, run `cargo run --release --example package-menu`.

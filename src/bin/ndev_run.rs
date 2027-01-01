@@ -22,6 +22,7 @@ fn usage(prog: &str) {
     eprintln!("  -f <dir>     Firmware directory");
     eprintln!("  --gc         Run a native GameCube DOL");
     eprintln!("  --no-fw      Skip automatic firmware upload");
+    eprintln!("  --stock-fw   Upload FX2 firmware unchanged");
     eprintln!("  -en          Enable (start emulation) [default]");
     eprintln!("  -enfw        Enable with firmware upload [default when -f not given]");
     eprintln!("  -v           Verbose output");
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
             }
             "--gc" => gc = true,
             "--no-fw" => skip_firmware = true,
+            "--stock-fw" => firmware::use_stock_firmware(),
             "-en" | "-enfw" => {}
             "-v" => verbose = true,
             "-h" | "--help" => {

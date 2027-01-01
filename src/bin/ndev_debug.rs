@@ -16,6 +16,7 @@ fn usage(prog: &str) {
     eprintln!("  -d <index>         EXI device index (default: 0)");
     eprintln!("  -f <dir>           Firmware directory");
     eprintln!("  --no-fw            Skip automatic firmware upload");
+    eprintln!("  --stock-fw         Upload FX2 firmware unchanged");
     eprintln!("  --words            Print each EXI mailbox word in hex");
     eprintln!("  --no-timestamps    Don't print timestamps");
     eprintln!("  -h                 Show this help");
@@ -68,6 +69,7 @@ fn main() {
                 firmware_dir = Some(PathBuf::from(&args[i]));
             }
             "--no-fw" => skip_firmware = true,
+            "--stock-fw" => firmware::use_stock_firmware(),
             "--words" => words = true,
             "--no-timestamps" => timestamps = false,
             "-h" | "--help" => {
