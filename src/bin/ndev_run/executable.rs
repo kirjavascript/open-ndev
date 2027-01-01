@@ -80,7 +80,7 @@ pub fn elf_to_dol(data: &[u8]) -> io::Result<Vec<u8>> {
     Ok(dol)
 }
 
-pub fn prepare_dol(data: &mut [u8]) -> io::Result<()> {
+pub(super) fn validate_dol(data: &[u8]) -> io::Result<(usize, u64)> {
     if data.len() < 256 {
         return Err(io::Error::other("Truncated DOL header"));
     }
@@ -101,9 +101,13 @@ pub fn prepare_dol(data: &mut [u8]) -> io::Result<()> {
             location = Some((offset + (entry - address) as usize, end - entry));
         }
     }
-    let (offset, available) = location.ok_or_else(|| {
-        io::Error::other("DOL entry point outside executable sections or unaligned")
-    })?;
+    location
+        .ok_or_else(|| io::Error::other("DOL entry point outside executable sections or unaligned"))
+}
+
+pub fn prepare_dol(data: &mut [u8]) -> io::Result<()> {
+    let (offset, available) = validate_dol(data)?;
+    let entry = word(data, 0xe0);
     if available >= 32 {
         let header = &mut data[offset..offset + 32];
         if word(header, 0) == 0x48000020 && &header[4..8] == b"_arg" && header[8..] == [0; 24] {

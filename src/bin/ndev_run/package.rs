@@ -177,6 +177,9 @@ pub(super) fn package(
     gc: bool,
     stop: &AtomicBool,
 ) -> io::Result<Image> {
+    if gc {
+        gamecube::prepare(&mut data)?;
+    }
     executable::prepare_dol(&mut data)?;
     let image = Image::new()?;
     let title = format!("NDEV {name}");
@@ -211,11 +214,18 @@ mod tests {
         fs::create_dir(&dir)?;
         assert!(build(Path::new("game.iso"), true, &AtomicBool::new(false)).is_err());
         let input = dir.join("test.dol");
-        let mut dol = [0; 288];
+        let mut dol = [0; 320];
         word(&mut dol, 0, 256);
         word(&mut dol, 0x48, 0x81300000);
         word(&mut dol, 0x90, 32);
         word(&mut dol, 0xe0, 0x81300000);
+        word(&mut dol, 0x1c, 288);
+        word(&mut dol, 0x64, 0x81300040);
+        word(&mut dol, 0xac, 32);
+        word(&mut dol, 0xd8, 0x81300020);
+        word(&mut dol, 0xdc, 32);
+        dol[256..264].copy_from_slice(b"H\0\0 _arg");
+        dol[288..].fill(42);
         fs::write(&input, dol)?;
         let build_gc = || build(&input, true, &AtomicBool::new(false));
         {
@@ -229,13 +239,28 @@ mod tests {
             assert_eq!(app.len(), 32 + read(app, 0x14) + read(app, 0x18));
             assert_eq!(&data[0x2440..0x2440 + app.len()], app);
             let program = read(&data, 0x420);
-            assert_eq!(&data[program..program + dol.len()], dol);
+            let staged = &data[program..];
+            assert_eq!(read(staged, 0xe0), 0x80004000);
+            assert_eq!(read(staged, 0x108), 0x3c808130);
+            assert_eq!(read(staged, 0x114), 0x60a50018);
+            assert_eq!(&staged[0x160..0x180], &dol[256..288]);
+            assert_eq!(&staged[0x180..0x1a0], &[0; 32]);
+            assert_eq!(&staged[0x1a0..0x1c0], &dol[288..]);
             let fst = read(&data, 0x424);
             assert!(fst >= program + dol.len());
             assert_eq!(read(&data, fst), 0x01000000);
             assert_eq!(read(&data, fst + 8), 1);
         }
-        for addr in [0x81200000, 0x90000000] {
+        word(&mut dol, 0x64, 0x80003140);
+        word(&mut dol, 0xd8, 0x80003120);
+        word(&mut dol, 0x48, 0x80003100);
+        word(&mut dol, 0xe0, 0x80003100);
+        fs::write(&input, dol)?;
+        let mut data = vec![0; 0x20000];
+        File::open(&build_gc()?.unwrap().path)?.read_exact_at(&mut data, 0)?;
+        let program = read(&data, 0x420);
+        assert_eq!(read(&data, program + 0xe0), 0x80003100);
+        for addr in [0x811fffe0, 0x81200000, 0x817ffff0, 0x90000000] {
             word(&mut dol, 0xd8, addr);
             word(&mut dol, 0xdc, 32);
             fs::write(&input, dol)?;
