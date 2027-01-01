@@ -1,5 +1,5 @@
 #[path = "executable.rs"]
-mod executable;
+pub(super) mod executable;
 #[path = "gamecube.rs"]
 mod gamecube;
 
@@ -155,13 +155,11 @@ pub fn build(input: &Path, gc: bool, stop: &AtomicBool) -> io::Result<Option<Ima
     if gc && ext != "dol" {
         return Err(io::Error::other("Expected --gc <program.dol>"));
     }
-    let mut data = match ext.as_str() {
+    let data = match ext.as_str() {
         "elf" => executable::elf_to_dol(&fs::read(input)?)?,
         "dol" => fs::read(input)?,
         _ => return Ok(None),
     };
-    executable::prepare_dol(&mut data)?;
-    let image = Image::new()?;
     let name: String = input
         .file_stem()
         .unwrap_or_default()
@@ -170,17 +168,28 @@ pub fn build(input: &Path, gc: bool, stop: &AtomicBool) -> io::Result<Option<Ima
         .take(40)
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
+    package(data, &name, gc, stop).map(Some)
+}
+
+pub(super) fn package(
+    mut data: Vec<u8>,
+    name: &str,
+    gc: bool,
+    stop: &AtomicBool,
+) -> io::Result<Image> {
+    executable::prepare_dol(&mut data)?;
+    let image = Image::new()?;
     let title = format!("NDEV {name}");
     if gc {
         gamecube::layout(&File::create_new(&image.path)?, &title, &data)?;
-        return Ok(Some(image));
+        return Ok(image);
     }
     let app = apploader()?;
     let source = image.dir().join("homebrew.iso");
     let size = layout(&mut File::create_new(&source)?, &title, &app, &data)?;
     master(&source, &image.path, size, stop)?;
     fs::remove_file(source)?;
-    Ok(Some(image))
+    Ok(image)
 }
 
 #[cfg(test)]

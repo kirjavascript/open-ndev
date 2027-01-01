@@ -76,6 +76,7 @@ struct ReadAheadBuffer {
 struct EmuState {
     drive_state: DriveState,
     cover_state_start: Option<Instant>,
+    eject_requested: bool,
     error_code: u32,
     last_error: u32,
     cmd_buf: [u8; 12],
@@ -109,6 +110,7 @@ impl EmuState {
         Self {
             drive_state: DriveState::IdNotRead,
             cover_state_start: None,
+            eject_requested: false,
             error_code: NO_ERROR,
             last_error: 0,
             cmd_buf: [0; 12],
@@ -453,30 +455,31 @@ fn cmd_read_dvd_config(state: &mut EmuState, cmd: &[u8]) {
 }
 
 fn cmd_motor_stop_eject(state: &mut EmuState, di: &DiDevice, cmd: &[u8]) {
-    emu_log(state, "MotorStop(Eject)\n");
+    motor_stop(state, cmd);
+    if state.error_code != DI_ERR_NONE {
+        return;
+    }
+    let _ = di.write_fifo(&[0u8; 4]);
+}
+
+fn motor_stop(state: &mut EmuState, cmd: &[u8]) {
     let flags = cmd[1];
     if (flags & 0xED) != 0 || cmd[2] != 0 || cmd[3] != 0 {
         state.error_code = DI_ERR_INVALID_FIELD;
         return;
     }
     state.error_code = DI_ERR_NONE;
-    if (flags >> 1) & 1 != 0 {
-        // eject bit set: open cover
-        match state.drive_state {
-            DriveState::Ready
-            | DriveState::MotorStop
-            | DriveState::DiscChange
-            | DriveState::NoDiscId
-            | DriveState::IdNotRead => {
-                state.drive_state = DriveState::CoverOpen;
-                state.cover_state_start = Some(Instant::now());
-            }
-            _ => {}
+    if flags & 2 != 0 {
+        emu_log(state, "MotorStop(Eject)\n");
+        // CoverOpen is transient; the host may still be waiting for the disc switch.
+        state.eject_requested = true;
+        if state.drive_state != DriveState::CoverOpen {
+            state.drive_state = DriveState::CoverOpen;
+            state.cover_state_start = Some(Instant::now());
         }
+    } else {
+        emu_log(state, "MotorStop\n");
     }
-    // flags=0 (soft motor stop, no eject): disc remains valid, keep drive_state unchanged
-    // setting NoDiscId here causes all subsequent reads to fail with MOTOR_STOPPED
-    let _ = di.write_fifo(&[0u8; 4]);
 }
 
 fn cmd_offset(state: &mut EmuState, di: &DiDevice, cmd: &[u8]) {
@@ -1097,6 +1100,11 @@ fn pending_event(status: u8) -> u8 {
     pending & pending.wrapping_neg()
 }
 
+// The FPGA also signals EJECT during the simulated cover animation.
+fn eject_pressed(event: u8, inserting: bool) -> bool {
+    event == 0x10 && !inserting
+}
+
 #[allow(clippy::if_same_then_else)]
 fn emulator_thread(
     running: Arc<AtomicBool>,
@@ -1213,6 +1221,11 @@ fn emulator_thread(
         let event = pending_event(buf[12]);
         if event != 0 {
             let _ = di.set_status(u16::from(event));
+            if eject_pressed(event, inserting) {
+                let mut s = state.lock().unwrap();
+                s.eject_requested = true;
+                emu_log(&s, "Eject button pressed\n");
+            }
             continue;
         }
 
@@ -1304,6 +1317,10 @@ impl Odem {
         self.running.load(Ordering::SeqCst)
     }
 
+    pub fn eject_requested(&self) -> bool {
+        self.state.lock().unwrap().eject_requested
+    }
+
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
@@ -1325,7 +1342,40 @@ impl Drop for Odem {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_pending, pending_event};
+    use super::{command_pending, eject_pressed, motor_stop, pending_event, DriveState, EmuState};
+
+    #[test]
+    fn front_panel_eject_ignores_disc_insertion_and_reset() {
+        assert!(!eject_pressed(pending_event(0xe7), true));
+        assert!(!eject_pressed(pending_event(0xb7), false));
+        assert!(!eject_pressed(pending_event(0xf3), false));
+        assert!(!eject_pressed(pending_event(0xd7), false));
+        assert!(eject_pressed(pending_event(0xc7), false));
+        assert!(eject_pressed(pending_event(0xe7), false));
+    }
+
+    #[test]
+    fn only_valid_eject_requests_return_to_menu() {
+        let mut state = EmuState::new();
+        state.drive_state = DriveState::Ready;
+        for cmd in [
+            [0xe3, 0, 0, 0],
+            [0xe3, 0x10, 0, 0],
+            [0xe3, 3, 0, 0],
+            [0xe3, 2, 1, 0],
+        ] {
+            motor_stop(&mut state, &cmd);
+            assert!(!state.eject_requested);
+            assert_eq!(state.drive_state, DriveState::Ready);
+        }
+        for flags in [2, 0x12] {
+            let mut state = EmuState::new();
+            motor_stop(&mut state, &[0xe3, flags, 0, 0]);
+            assert_eq!(state.drive_state, DriveState::CoverOpen);
+            motor_stop(&mut state, &[0xe3, 0, 0, 0]);
+            assert!(state.eject_requested);
+        }
+    }
 
     #[test]
     fn service_events_before_reset_without_acknowledging_inquiry() {

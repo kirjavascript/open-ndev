@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -94,12 +94,47 @@ fn check(stop: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Reading,
+    Joining(u8),
+    Expanding(u8),
+    Converting(u8),
+    Finalising,
+}
+
+fn percent(done: u64, total: u64) -> u8 {
+    (done.saturating_mul(100) / total.max(1)).min(100) as u8
+}
+
+fn extraction_progress(line: &str) -> Option<Progress> {
+    if line.starts_with("Recrypting the ticket") {
+        return Some(Progress::Finalising);
+    }
+    let (done, total) = line.strip_prefix("Extracting:")?.split_once("MiB /")?;
+    let done = done.trim().parse().ok()?;
+    let total = total.split_whitespace().next()?.parse().ok()?;
+    Some(Progress::Converting(percent(done, total)))
+}
+
 pub fn master(source: &Path, target: &Path, stop: &AtomicBool) -> io::Result<()> {
+    extract(source, target, stop, None)
+}
+
+fn extract(
+    source: &Path,
+    target: &Path,
+    stop: &AtomicBool,
+    mut progress: Option<&mut dyn FnMut(Progress)>,
+) -> io::Result<()> {
     check(stop)?;
     let mut cmd = Command::new("rvthtool");
     cmd.arg("extract");
     if target.extension().is_some_and(|ext| ext == "gcm") {
         cmd.arg("--ndev");
+    }
+    if progress.is_some() {
+        cmd.stdout(Stdio::piped());
     }
     let mut child = cmd
         .arg("--recrypt=debug")
@@ -107,7 +142,44 @@ pub fn master(source: &Path, target: &Path, stop: &AtomicBool) -> io::Result<()>
         .arg(target)
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("rvthtool: {e}")))?;
+    // rvthtool preallocates the GCM, so file length cannot measure progress.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            let mut line = Vec::new();
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = io::stdout().write_all(&buf[..n]);
+                let _ = io::stdout().flush();
+                for &byte in &buf[..n] {
+                    match byte {
+                        b'\r' | b'\n' => line.clear(),
+                        b'.' if !line.is_empty() => {
+                            if let Some(value) =
+                                extraction_progress(&String::from_utf8_lossy(&line))
+                            {
+                                let _ = tx.send(value);
+                            }
+                            line.clear();
+                        }
+                        _ if line.len() < 128 => line.push(byte),
+                        _ => (),
+                    }
+                }
+            }
+        });
+    }
+    let mut stage = Progress::Converting(0);
     loop {
+        if let Some(update) = progress.as_mut() {
+            if let Some(value) = rx.try_iter().last() {
+                stage = value;
+            }
+            update(stage);
+        }
         if let Err(e) = check(stop) {
             let _ = child.kill();
             child.wait()?;
@@ -204,7 +276,12 @@ fn cached_time(path: &Path, source: &[u8]) -> io::Result<Option<SystemTime>> {
     Ok(Some(meta.modified()?))
 }
 
-fn copy(mut source: impl Read, output: &mut File, stop: &AtomicBool) -> io::Result<()> {
+fn copy(
+    mut source: impl Read,
+    output: &mut File,
+    stop: &AtomicBool,
+    mut written: impl FnMut(u64),
+) -> io::Result<()> {
     let mut buf = vec![0; 1024 * 1024];
     loop {
         check(stop)?;
@@ -213,10 +290,16 @@ fn copy(mut source: impl Read, output: &mut File, stop: &AtomicBool) -> io::Resu
             return Ok(());
         }
         output.write_all(&buf[..n])?;
+        written(n as u64);
     }
 }
 
-fn expand(input: &Path, iso: &Path, stop: &AtomicBool) -> io::Result<()> {
+fn expand(
+    input: &Path,
+    iso: &Path,
+    stop: &AtomicBool,
+    progress: &mut Option<&mut dyn FnMut(Progress)>,
+) -> io::Result<()> {
     let options = nod::OpenOptions {
         rebuild_encryption: true,
         ..Default::default()
@@ -225,6 +308,9 @@ fn expand(input: &Path, iso: &Path, stop: &AtomicBool) -> io::Result<()> {
     let input = input.to_owned();
     let reader = std::thread::spawn(move || nod::Disc::new_with_options(input, &options));
     while !reader.is_finished() {
+        if let Some(update) = progress.as_mut() {
+            update(Progress::Reading);
+        }
         check(stop)?;
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -234,7 +320,13 @@ fn expand(input: &Path, iso: &Path, stop: &AtomicBool) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let size = disc.disc_size();
     let mut output = File::create_new(iso)?;
-    copy(disc.take(size), &mut output, stop)?;
+    let mut done = 0;
+    copy(disc.take(size), &mut output, stop, |n| {
+        done += n;
+        if let Some(update) = progress.as_mut() {
+            update(Progress::Expanding(percent(done, size)));
+        }
+    })?;
     if output.metadata()?.len() != size {
         return Err(io::Error::other("Incomplete disc image"));
     }
@@ -242,6 +334,14 @@ fn expand(input: &Path, iso: &Path, stop: &AtomicBool) -> io::Result<()> {
 }
 
 pub fn convert(input: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
+    convert_with_progress(input, stop, None)
+}
+
+pub fn convert_with_progress(
+    input: &Path,
+    stop: &AtomicBool,
+    mut progress: Option<&mut dyn FnMut(Progress)>,
+) -> io::Result<PathBuf> {
     let ext = input
         .extension()
         .and_then(|s| s.to_str())
@@ -267,8 +367,17 @@ pub fn convert(input: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
         "wbfs" if paths.len() > 1 => {
             let path = image.dir.join("source.wbfs");
             let mut output = File::create_new(&path)?;
+            let total = paths
+                .iter()
+                .try_fold(0u64, |sum, p| p.metadata().map(|m| sum + m.len()))?;
+            let mut done = 0;
             for part in &paths {
-                copy(File::open(part)?, &mut output, stop)?;
+                copy(File::open(part)?, &mut output, stop, |n| {
+                    done += n;
+                    if let Some(update) = progress.as_mut() {
+                        update(Progress::Joining(percent(done, total)));
+                    }
+                })?;
             }
             path
         }
@@ -276,13 +385,13 @@ pub fn convert(input: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
         _ => {
             let iso = image.dir.join("source.iso");
             eprintln!("Expanding {} to ISO...", input.display());
-            expand(input, &iso, stop)?;
+            expand(input, &iso, stop, &mut progress)?;
             iso
         }
     };
     if matches!(ext.as_str(), "wbfs" | "iso" | "gcm") || retail_wii(&File::open(&source)?)? {
         eprintln!("Converting Wii disc for NDEV...");
-        master(&source, &image.path, stop)?;
+        extract(&source, &image.path, stop, progress)?;
     } else {
         fs::rename(source, &image.path)?;
     }
@@ -306,6 +415,19 @@ pub fn convert(input: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rvthtool_reports_actual_progress() {
+        assert_eq!(
+            extraction_progress("Extracting: 2241 MiB / 4482 MiB copied..."),
+            Some(Progress::Converting(50))
+        );
+        assert_eq!(
+            extraction_progress("Recrypting the ticket(s) and TMD(s)..."),
+            Some(Progress::Finalising)
+        );
+        assert_eq!(extraction_progress("Extracting Bank 1"), None);
+    }
 
     #[test]
     fn sibling_gcm_never_replaces_the_input() {
@@ -349,7 +471,7 @@ mod tests {
         let path = {
             let image = Image::new()?;
             let mut output = File::create_new(&image.path)?;
-            let err = copy(&b"test"[..], &mut output, &AtomicBool::new(true)).unwrap_err();
+            let err = copy(&b"test"[..], &mut output, &AtomicBool::new(true), |_| {}).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::Interrupted);
             image.path.clone()
         };

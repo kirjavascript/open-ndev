@@ -31,6 +31,36 @@ Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCri
 
 ## Tools
 
+### ndevd (experimental)
+
+Serve a native Wii launcher and a folder of games over DI and MrEXI. The Linux host handles navigation, layout, fonts and launching. The embedded Wii client reports GameCube controller input and renders drawing commands. Normal builds need no PowerPC toolchain. Install `rvthtool` to package the launcher disc.
+
+```bash
+cargo build --release
+target/release/ndevd -f firmware ~/Downloads/ndev
+```
+
+Start with a freshly powered NDEV and a GameCube controller in port 1. Use the D-pad to browse and A to launch. Left and right wrap across pages. Keep the host running: it serves disc reads on demand.
+
+**Return to the menu:** Press **Eject** on the NDEV during a game. `ndevd` also recognises explicit disc eject requests, but ignores normal motor stops and drive resets. To return manually from a second terminal, run the `kill -USR1 <pid>` command printed by `ndevd` when it launches the game. This remounts the menu and resets the console. Save first and wait for any writes to finish. There is no in-game controller shortcut: the menu client stops running when a game boots. Ctrl+C stops the host instead.
+
+The launcher watches one directory while the menu is open. New, renamed and removed files appear after two stable polls (about a second). The selection follows the same file when possible. The footer shows conversion progress per stage and animates while the total is unknown. Use `.gc.dol` for GameCube executables. Other `.dol` and `.elf` files use Wii mode. Add `--hbc /path/to/hbc-launch.dol` for a dedicated Homebrew Channel tile using a standalone launchable build. It does not install channels or load WADs.
+
+#### Launcher development
+
+While the menu is visible, stop the host with Ctrl+C, rebuild, then run the same command with `--attach`. This reconnects without booting another disc. Use a cold boot after changing the Wii client or wire protocol.
+
+To preview a zero-based tile selection on Linux without USB hardware:
+
+```bash
+cc -O2 launcher/preview.c -o target/preview
+target/release/ndevd --preview 0 ~/Downloads/ndev | target/preview | ffplay -f rawvideo -pixel_format yuyv422 -video_size 640x480 -
+```
+
+Only client changes need `sh launcher/build.sh` (Clang with PowerPC support and Rust's bundled linker). This regenerates `launcher/menu.elf`. Rebuild `ndevd` to embed it.
+
+MrEXI shared RAM uses big-endian 32-byte headers. At offset 0 the client publishes `NDV2`, session, held buttons, displayed frame ID and tick counter. At offset 32 the host publishes `HOS2`, session, frame ID, byte length and payload checksum after writing commands at offset 64. The client acknowledges each rendered frame before the host reuses the buffer. Only changed screens are sent.
+
 ### ndev-info
 
 Display detected NDEV hardware and basic status.

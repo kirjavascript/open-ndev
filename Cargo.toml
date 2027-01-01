@@ -44,5 +44,9 @@ name = "ndev-debug"
 path = "src/bin/ndev_debug.rs"
 
 [[bin]]
+name = "ndevd"
+path = "src/bin/ndevd.rs"
+
+[[bin]]
 name = "ndev-run"
 path = "src/bin/ndev_run.rs"
