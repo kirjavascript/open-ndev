@@ -2,34 +2,31 @@
 
 #define MAX_FRAME 6144
 
+_Alignas(32) static uint32_t screen[320 * 480];
+
 #ifdef PREVIEW
 #include <endian.h>
-static uint32_t screen[320 * 480];
 #define WORD(x) be32toh(x)
 #else
-static volatile uint32_t *screen;
 #define WORD(x) (x)
 #endif
 
 #ifndef PREVIEW
-static void cursor(uint32_t point, int restore) {
+static void cursor(uint32_t *buffer, uint32_t point, int restore) {
     if (!point)
         return;
-    // Save only the covered YCbYCr pairs, not a second framebuffer.
-    static uint32_t under[28][10];
     static const uint8_t left[]  = {0,0,0,0,0,0,0,0,0,0,0,3,4,4};
     static const uint8_t right[] = {1,2,3,4,5,6,7,8,9,10,6,7,7,6};
     unsigned x = (point >> 16 & 0x7fff) / 2, y = point & 0xffff;
     for (unsigned row = 0; row < 28 && y + row < 480; row++) {
         unsigned i = row / 2;
         for (unsigned j = left[i]; j < right[i] && x + j < 320; j++) {
-            volatile uint32_t *p = &screen[(y + row) * 320 + x + j];
+            unsigned pos = (y + row) * 320 + x + j;
             if (restore) {
-                *p = under[row][j];
+                buffer[pos] = screen[pos];
             } else {
-                under[row][j] = *p;
                 int edge = j == left[i] || j + 1 == right[i] || (i == 9 && j >= 5) || i == 13;
-                *p = edge ? 0x36943670 : 0xeb80eb80;
+                buffer[pos] = edge ? 0x36943670 : 0xeb80eb80;
             }
         }
     }
@@ -38,7 +35,7 @@ static void cursor(uint32_t point, int restore) {
 
 static void box(int x, int y, int w, int h, uint32_t color) {
     for (int row = y; row < y + h; row++) {
-        volatile uint32_t *p = screen + row * 320 + x / 2;
+        uint32_t *p = screen + row * 320 + x / 2;
         for (int i = 0; i < w / 2; i++)
             p[i] = color;
     }

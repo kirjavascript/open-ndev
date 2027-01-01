@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "ui.h"
@@ -97,14 +98,50 @@ static uint32_t checksum(const uint32_t *words) {
 
 _Alignas(32) static uint32_t frame[MAX_FRAME / 4];
 
+static int receive(uint32_t session, uint32_t displayed, uint32_t *reply) {
+    if (!ram(32, reply, 32, 0) || reply[0] != 0x484f5332 || reply[1] != session ||
+        reply[7] != checksum(reply) || reply[2] == displayed)
+        return 0;
+    unsigned bytes = reply[3];
+    if (!bytes || bytes > sizeof(frame) || !ram(64, frame, (bytes + 31) & ~31u, 0))
+        return 0;
+    uint32_t hash = 0;
+    for (unsigned i = 0; i < bytes; i++)
+        hash = hash * 31 + ((uint8_t *)frame)[i];
+    return hash == reply[4] && render(frame, bytes);
+}
+
+static void store_cursor(uint32_t *buffer, uint32_t point) {
+    if (!point)
+        return;
+    unsigned y = point & 0xffff;
+    unsigned rows = y + 28 > 480 ? 480 - y : 28;
+    DCStoreRange(buffer + y * 320, rows * 320 * sizeof(*buffer));
+}
+
+static void present(uint32_t *buffer) {
+    VIDEO_SetNextFramebuffer(buffer);
+    VIDEO_Flush();
+    do {
+        VIDEO_WaitVSync();
+    } while (VIDEO_GetCurrentFramebuffer() != buffer);
+}
+
 int main(void) {
     VIDEO_Init();
-    screen = MEM_K0_TO_K1(SYS_AllocateFramebuffer(&TVNtsc480IntDf));
+    uint32_t *buffers[2] = {SYS_AllocateFramebuffer(&TVNtsc480IntDf),
+                            SYS_AllocateFramebuffer(&TVNtsc480IntDf)};
+    if (!buffers[0] || !buffers[1])
+        return 1;
+    unsigned front = 0;
+    uint32_t points[2] = {0, 0};
+    int dirty[2] = {0, 1};
     box(0, 0, 640, 480, 0xde85de79);
     VIDEO_Configure(&TVNtsc480IntDf);
-    VIDEO_SetNextFramebuffer((void *)screen);
+    memcpy(buffers[front], screen, sizeof(screen));
+    DCStoreRange(buffers[front], sizeof(screen));
     VIDEO_SetBlack(false);
-    VIDEO_Flush();
+    present(buffers[front]);
     PAD_Init();
     if (WPAD_Init() == WPAD_ERR_NONE) {
         WPAD_SetVRes(WPAD_CHAN_ALL, 640, 480);
@@ -126,19 +163,34 @@ int main(void) {
         report[6] = 0;
         report[7] = checksum(report);
         ram(0, report, 32, 1);
-        cursor(report[5], 0);
-        VIDEO_WaitVSync();
-        cursor(report[5], 1);
-        if (!ram(32, reply, 32, 0) || reply[0] != 0x484f5332 || reply[1] != session ||
-            reply[7] != checksum(reply) || reply[2] == displayed)
+        int changed = receive(session, displayed, reply);
+        uint32_t point = report[5];
+        if (!changed && point == points[front]) {
+            VIDEO_WaitVSync();
             continue;
-        unsigned bytes = reply[3];
-        if (!bytes || bytes > sizeof(frame) || !ram(64, frame, (bytes + 31) & ~31u, 0))
-            continue;
-        uint32_t hash = 0;
-        for (unsigned i = 0; i < bytes; i++)
-            hash = hash * 31 + ((uint8_t *)frame)[i];
-        if (hash == reply[4] && render(frame, bytes))
+        }
+
+        // Keep the cursor out of the cached menu so partial footer updates compose cleanly.
+        if (changed)
+            dirty[0] = dirty[1] = 1;
+        unsigned back = front ^ 1;
+        uint32_t *buffer = buffers[back];
+        if (dirty[back])
+            memcpy(buffer, screen, sizeof(screen));
+        else
+            cursor(buffer, points[back], 1);
+        cursor(buffer, point, 0);
+        if (dirty[back]) {
+            DCStoreRange(buffer, sizeof(screen));
+        } else {
+            store_cursor(buffer, points[back]);
+            store_cursor(buffer, point);
+        }
+        points[back] = point;
+        dirty[back] = 0;
+        present(buffer);
+        front = back;
+        if (changed)
             displayed = reply[2];
     }
 }
