@@ -188,7 +188,7 @@ impl Frame {
         }
         self.0.resize(self.0.len().next_multiple_of(4), 0);
     }
-    fn tile(&mut self, x: u16, y: u16, item: &Entry, selected: bool) {
+    fn tile(&mut self, x: u16, y: u16, item: &Entry, selected: bool, missing: Option<u8>) {
         let title: String = item
             .label
             .chars()
@@ -204,7 +204,9 @@ impl Frame {
         let hue = title
             .bytes()
             .fold(0u32, |v, b| v.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let accent = if item.kind == "HBC" {
+        let accent = if missing.is_some() {
+            color(100, 90, 192)
+        } else if item.kind == "HBC" {
             color(98, 185, 77)
         } else {
             PALETTE[hue as usize % 6]
@@ -213,7 +215,11 @@ impl Frame {
         self.rect(x, y, 180, 136, 18, if selected { AQUA } else { WHITE });
         self.rect(x + 4, y + 4, 172, 128, 14, WHITE);
         self.rect(x + 10, y + 10, 160, 66, 10, accent);
-        self.text(x + 22, y + 36, item.kind, WHITE);
+        if let Some(slot) = missing {
+            self.text(x + 22, y + 36, &format!("IOS{slot}"), WHITE);
+        } else {
+            self.text(x + 22, y + 36, item.kind, WHITE);
+        }
         match item.kind {
             "HBC" => {
                 for i in 0..3 {
@@ -261,6 +267,7 @@ pub fn progress(stage: ndev::image::Progress, tick: u16) -> Vec<u8> {
         Joining(n) => ("JOINING WBFS", Some(n)),
         Expanding(n) => ("EXPANDING ISO", Some(n)),
         Converting(n) => ("BUILDING GCM", Some(n)),
+        Verifying(n) => ("VERIFYING", Some(n)),
         Finalising => ("FINALISING", None),
     };
     let mut ui = Frame(Vec::new());
@@ -280,11 +287,33 @@ pub fn progress(stage: ndev::image::Progress, tick: u16) -> Vec<u8> {
     ui.0
 }
 
-pub fn draw(entries: &[Entry], selected: usize, status: Option<&str>) -> Vec<u8> {
+pub fn draw(
+    entries: &[Entry],
+    selected: usize,
+    status: Option<&str>,
+    battery: Option<(u8, u8)>,
+    installed: Option<&[u8; 32]>,
+) -> Vec<u8> {
     let mut ui = Frame(Vec::new());
     ui.rect(0, 0, 640, 480, 0, SKY);
     ui.command(0x20004, 0, 0, 640, 480, color(218, 133, 122));
     ui.logo();
+    if let Some((channel, bars)) = battery {
+        ui.text(376, 39, &format!("P{channel}"), SLATE);
+        ui.rect(408, 36, 46, 20, 4, INK);
+        ui.rect(454, 42, 4, 8, 2, INK);
+        ui.rect(410, 38, 42, 16, 2, WHITE);
+        for i in 0..4 {
+            let fill = if i >= bars {
+                LINE
+            } else if bars == 1 {
+                color(111, 99, 194)
+            } else {
+                AQUA
+            };
+            ui.rect(412 + 10 * u16::from(i), 40, 8, 12, 0, fill);
+        }
+    }
     let page = selected / PAGE;
     for (right, value) in [
         (526, if entries.is_empty() { 0 } else { page + 1 }),
@@ -297,7 +326,13 @@ pub fn draw(entries: &[Entry], selected: usize, status: Option<&str>) -> Vec<u8>
     for i in 0..PAGE {
         let (x, y) = tile_origin(i);
         if let Some(item) = entries.get(page * PAGE + i) {
-            ui.tile(x, y, item, i == selected % PAGE);
+            ui.tile(
+                x,
+                y,
+                item,
+                i == selected % PAGE,
+                super::verify::missing(item.ios, installed),
+            );
         } else {
             ui.rect(x, y, 180, 136, 18, LINE);
         }
@@ -307,7 +342,14 @@ pub fn draw(entries: &[Entry], selected: usize, status: Option<&str>) -> Vec<u8>
     if entries.is_empty() {
         ui.text(44, 426, "WAITING FOR GAMES", INK);
     } else if let Some(s) = status {
-        ui.text(44, 426, s, INK);
+        ui.text(32, 426, s, INK);
+    } else if let Some(slot) = super::verify::missing(entries[selected].ios, installed) {
+        ui.text(
+            44,
+            426,
+            &format!("IOS{slot} NOT INSTALLED"),
+            color(100, 90, 192),
+        );
     } else {
         ui.text(44, 426, "D-PAD", INK);
         ui.text(116, 426, "BROWSE", SLATE);

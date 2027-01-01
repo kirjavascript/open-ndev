@@ -8,16 +8,19 @@ use std::time::{Duration, Instant};
 pub struct Entry {
     pub path: PathBuf,
     pub gc: bool,
+    pub ios: Option<u8>,
     pub label: String,
     pub kind: &'static str,
 }
 
-fn disc_title(path: &Path, ext: &str) -> Option<(&'static str, String)> {
-    let (kind, title) = if matches!(ext, "iso" | "gcm" | "rvm") {
+fn disc_title(path: &Path, ext: &str) -> Option<(&'static str, String, Option<u8>)> {
+    let (kind, title, ios) = if matches!(ext, "iso" | "gcm" | "rvm") {
         let file = fs::File::open(path).ok()?;
         let mut header = [0; 96];
         file.read_exact_at(&mut header, 0).ok()?;
+        let mut base = 0;
         if header[..4] == ndev::dlffile::SDK_HEADER_MAGIC {
+            base = ndev::dlffile::SDK_HEADER_SIZE;
             file.read_exact_at(&mut header, ndev::dlffile::SDK_HEADER_SIZE)
                 .ok()?;
         }
@@ -33,13 +36,19 @@ fn disc_title(path: &Path, ext: &str) -> Option<(&'static str, String)> {
             std::str::from_utf8(header[32..].split(|&b| b == 0).next()?)
                 .ok()?
                 .to_owned(),
+            if kind == "WII" {
+                super::verify::ios(&file, base).ok()
+            } else {
+                None
+            },
         )
     } else if matches!(ext, "rvz" | "gcz" | "wia" | "tgc" | "ciso") {
-        let disc = nod::Disc::new(path).ok()?;
+        let mut disc = nod::Disc::new(path).ok()?;
         let header = disc.header();
         (
             if header.is_gamecube() { "GC" } else { "WII" },
             header.game_title_str().to_owned(),
+            super::verify::compressed_ios(&mut disc),
         )
     } else {
         return None;
@@ -48,7 +57,7 @@ fn disc_title(path: &Path, ext: &str) -> Option<(&'static str, String)> {
     if title.is_empty() || title == "[invalid]" || !title.is_ascii() {
         return None;
     }
-    Some((kind, title.replace("(TM)", "")))
+    Some((kind, title.replace("(TM)", ""), ios))
 }
 
 fn entry(path: PathBuf) -> Option<Entry> {
@@ -66,14 +75,15 @@ fn entry(path: PathBuf) -> Option<Entry> {
     };
     let stem = path.file_stem()?.to_str()?;
     let label = if gc { &stem[..stem.len() - 3] } else { stem }.replace(['_', '-'], " ");
-    let (kind, label) = if kind == "DISC" {
-        disc_title(&path, &ext).unwrap_or((kind, label))
+    let (kind, label, ios) = if kind == "DISC" {
+        disc_title(&path, &ext).unwrap_or((kind, label, None))
     } else {
-        (kind, label)
+        (kind, label, None)
     };
     Some(Entry {
         path,
         label,
+        ios,
         kind,
         gc,
     })
@@ -124,6 +134,7 @@ fn scan(dir: &Path, hbc: Option<&Path>) -> io::Result<Vec<Entry>> {
             Entry {
                 path,
                 gc: false,
+                ios: None,
                 label: "Homebrew Channel".into(),
                 kind: "HBC",
             },

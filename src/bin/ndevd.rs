@@ -4,6 +4,8 @@ mod library;
 mod package;
 #[path = "ndevd/ui.rs"]
 mod ui;
+#[path = "ndevd/verify.rs"]
+mod verify;
 
 use library::Library;
 use ndev::{ditousb, dlffile, exitousb::ExiDevice, firmware, image, odem};
@@ -19,12 +21,12 @@ const REPORT: u32 = u32::from_be_bytes(*b"NDV2");
 const FRAME: u32 = u32::from_be_bytes(*b"HOS2");
 const MAX_FRAME: usize = 6144;
 
-fn header(magic: u32, session: u32, a: u32, b: u32, c: u32, pointer: u32) -> [u8; 32] {
+fn header(magic: u32, session: u32, a: u32, b: u32, c: u32, pointer: u32, state: u32) -> [u8; 32] {
     let mut data = [0; 32];
     let mut check = !0;
     for (chunk, value) in data
         .chunks_exact_mut(4)
-        .zip([magic, session, a, b, c, pointer])
+        .zip([magic, session, a, b, c, pointer, state])
     {
         chunk.copy_from_slice(&value.to_be_bytes());
         check ^= value;
@@ -40,6 +42,8 @@ struct Report {
     displayed: u32,
     ticks: u32,
     pointer: Option<(u16, u16)>,
+    battery: Option<(u8, u8)>,
+    have_ios: bool,
 }
 
 fn report(data: &[u8]) -> Option<Report> {
@@ -54,7 +58,13 @@ fn report(data: &[u8]) -> Option<Report> {
         (x @ 0x8000..=0x827f, y @ 0..=479) => Some((x & 0x7fff, y)),
         _ => return None,
     };
-    if session == 0 || data != header(REPORT, session, buttons, displayed, ticks, pos) {
+    let state = word(24);
+    let battery = match (state & 0x7fffffff) >> 8 {
+        0 if state as u8 == 0 => None,
+        n @ 1..=4 => Some((n as u8, (state as u8).div_ceil(48).min(4))),
+        _ => return None,
+    };
+    if session == 0 || data != header(REPORT, session, buttons, displayed, ticks, pos, state) {
         return None;
     }
     Some(Report {
@@ -63,6 +73,8 @@ fn report(data: &[u8]) -> Option<Report> {
         displayed,
         ticks,
         pointer,
+        battery,
+        have_ios: state >> 31 != 0,
     })
 }
 
@@ -79,17 +91,24 @@ fn present(exi: &ExiDevice, session: u32, id: u32, mut data: Vec<u8>) -> ndev::R
     for (i, chunk) in data.chunks(256).enumerate() {
         exi.write_shared_memory(64 + i as u32 * 256, chunk.len() as u32, chunk)?;
     }
-    exi.write_shared_memory(32, 32, &header(FRAME, session, id, len as u32, digest, 0))
+    exi.write_shared_memory(
+        32,
+        32,
+        &header(FRAME, session, id, len as u32, digest, 0, 0),
+    )
 }
 
 struct Disc {
     file: dlffile::DiscFile,
     _image: Option<image::Image>,
+    warning: Option<String>,
 }
 
 fn prepare(
     input: &Path,
     gc: bool,
+    cache: &mut verify::Cache,
+    installed: Option<&[u8; 32]>,
     stop: &AtomicBool,
     update: &mut dyn FnMut(image::Progress),
 ) -> ndev::Result<Disc> {
@@ -98,8 +117,20 @@ fn prepare(
         Some(file) => file.path.clone(),
         None => image::convert_with_progress(input, stop, Some(update))?,
     };
+    if dlffile::detect_type(&path) != dlffile::DiscType::Dlf
+        && path.metadata()?.len() < dlffile::SDK_HEADER_SIZE
+    {
+        return Err(io::Error::other("Truncated disc image").into());
+    }
+    let file = dlffile::open(&path)?;
+    let warning = if image.is_some() || file.disc_type == dlffile::DiscType::Dlf {
+        None
+    } else {
+        cache.check(&file, installed, stop, update)?
+    };
     Ok(Disc {
-        file: dlffile::open(&path)?,
+        file,
+        warning,
         _image: image,
     })
 }
@@ -107,6 +138,7 @@ fn prepare(
 fn serve(
     exi: &ExiDevice,
     library: &mut Library,
+    cache: &mut verify::Cache,
     stop: &AtomicBool,
     verbose: bool,
 ) -> ndev::Result<Option<Disc>> {
@@ -115,9 +147,12 @@ fn serve(
     let mut held = 0;
     let mut session = 0;
     let mut frame = 0;
-    let mut prepared = None;
+    let mut prepared: Option<ndev::Result<Disc>> = None;
     let mut preparing = false;
     let mut ready = None;
+    let mut confirm: Option<Disc> = None;
+    let mut installed = None;
+    let mut battery = None;
     while !stop.load(Ordering::Relaxed) {
         sleep(Duration::from_millis(8));
         let Some(input) = report(&exi.read_shared_memory(0, 32)?) else {
@@ -129,26 +164,62 @@ fn serve(
             continue;
         }
         let mut status = None;
+        let pressed = input.buttons & !held;
+        let message;
         if session != input.session {
             session = input.session;
             frame = input.displayed;
             preparing = false;
             prepared = None;
             ready = None;
+            confirm = None;
+            installed = if input.have_ios {
+                let slots: [u8; 32] = exi
+                    .read_shared_memory(0x1fe0, 32)?
+                    .try_into()
+                    .map_err(|_| io::Error::other("Short IOS inventory"))?;
+                eprintln!(
+                    "Installed IOS: {:?}",
+                    (3..=255u8)
+                        .filter(|n| verify::missing(Some(*n), Some(&slots)).is_none())
+                        .collect::<Vec<_>>()
+                );
+                Some(slots)
+            } else {
+                eprintln!("IOS inventory unavailable");
+                None
+            };
             eprintln!("EXI: menu connected ({session:08x})");
         } else if input.displayed != frame {
             continue;
         } else if ready.is_some() {
             return Ok(ready);
+        } else if confirm.is_some() {
+            held = input.buttons;
+            if pressed & 0x200 != 0 {
+                confirm = None;
+            } else if pressed & 0x100 != 0 {
+                ready = confirm.take();
+                status = Some("STARTING");
+            } else {
+                continue;
+            }
         } else if let Some(result) = prepared.take() {
             match result {
                 Ok(disc) => {
-                    ready = Some(disc);
-                    status = Some("STARTING");
+                    if let Some(warning) = &disc.warning {
+                        eprintln!("Launch warning: {warning}");
+                        message = format!("{warning}  A GO  B BACK");
+                        status = Some(message.as_str());
+                        confirm = Some(disc);
+                    } else {
+                        ready = Some(disc);
+                        status = Some("STARTING");
+                    }
                 }
                 Err(e) => {
                     eprintln!("Launch failed: {e}");
-                    status = Some("FAILED - CHECK HOST");
+                    status = Some("CHECK FAILED - SEE HOST");
                 }
             }
         } else if preparing {
@@ -159,33 +230,40 @@ fn serve(
             let mut last_stage = None;
             let mut tick = 0u16;
             let mut error = None;
-            prepared = Some(prepare(&entry.path, entry.gc, stop, &mut |stage| {
-                if error.is_some() || Instant::now() < next {
-                    return;
-                }
-                next = Instant::now() + Duration::from_millis(150);
-                if last_stage == Some(stage)
-                    && !matches!(
-                        stage,
-                        image::Progress::Reading | image::Progress::Finalising
-                    )
-                {
-                    return;
-                }
-                match exi.read_shared_memory(0, 32) {
-                    Ok(data)
-                        if report(&data)
-                            .is_some_and(|r| r.session == session && r.displayed == frame) =>
-                    {
-                        frame = frame.wrapping_add(1);
-                        error = present(exi, session, frame, ui::progress(stage, tick)).err();
-                        tick = tick.wrapping_add(1);
-                        last_stage = Some(stage);
+            prepared = Some(prepare(
+                &entry.path,
+                entry.gc,
+                cache,
+                installed.as_ref(),
+                stop,
+                &mut |stage| {
+                    if error.is_some() || Instant::now() < next {
+                        return;
                     }
-                    Ok(_) => (),
-                    Err(e) => error = Some(e),
-                }
-            }));
+                    next = Instant::now() + Duration::from_millis(150);
+                    if last_stage == Some(stage)
+                        && !matches!(
+                            stage,
+                            image::Progress::Reading | image::Progress::Finalising
+                        )
+                    {
+                        return;
+                    }
+                    match exi.read_shared_memory(0, 32) {
+                        Ok(data)
+                            if report(&data)
+                                .is_some_and(|r| r.session == session && r.displayed == frame) =>
+                        {
+                            frame = frame.wrapping_add(1);
+                            error = present(exi, session, frame, ui::progress(stage, tick)).err();
+                            tick = tick.wrapping_add(1);
+                            last_stage = Some(stage);
+                        }
+                        Ok(_) => (),
+                        Err(e) => error = Some(e),
+                    }
+                },
+            ));
             if let Some(e) = error {
                 return Err(e);
             }
@@ -193,15 +271,17 @@ fn serve(
         } else if library.poll(&mut selected) {
             eprintln!("Library updated: {} entries", library.entries.len());
         } else if library.entries.is_empty() {
-            continue;
+            if battery == input.battery {
+                continue;
+            }
         } else {
-            let pressed = input.buttons & !held;
             held = input.buttons;
             let count = library.entries.len();
             let next = match (ui::turn_page(selected, count, pressed), input.pointer) {
                 (Some(i), _) => i,
                 (None, Some(point)) => match ui::hit(selected, count, point) {
                     Some(i) => i,
+                    None if battery != input.battery && pressed == 0 => selected,
                     None => continue,
                 },
                 (None, None) => ui::navigate(selected, count, pressed),
@@ -209,14 +289,24 @@ fn serve(
             if pressed & 0x100 != 0 {
                 preparing = true;
                 status = Some("PREPARING IMAGE");
-            } else if next == selected {
+            } else if next == selected && battery == input.battery {
                 continue;
             }
             selected = next;
         }
         held = input.buttons;
         frame = frame.wrapping_add(1);
-        let commands = ui::draw(&library.entries, selected, status);
+        if battery != input.battery && verbose {
+            eprintln!("Remote battery: {:?}", input.battery);
+        }
+        battery = input.battery;
+        let commands = ui::draw(
+            &library.entries,
+            selected,
+            status,
+            battery,
+            installed.as_ref(),
+        );
         if verbose {
             eprintln!(
                 "EXI: frame {frame}, {} bytes, {}",
@@ -308,7 +398,10 @@ fn main() -> ndev::Result<()> {
             )
             .into());
         }
-        io::Write::write_all(&mut io::stdout(), &ui::draw(entries, tile, None))?;
+        io::Write::write_all(
+            &mut io::stdout(),
+            &ui::draw(entries, tile, None, None, None),
+        )?;
         return Ok(());
     }
     let stop = image::stop_flag()?;
@@ -342,9 +435,10 @@ fn main() -> ndev::Result<()> {
     }
     let exi = &bridges[menu_port];
     let reset = &bridges[reset_port];
+    let mut cache = verify::Cache::default();
     loop {
         eprintln!("Serving menu. Press Ctrl+C to stop.");
-        let Some(game) = serve(exi, &mut library, &stop, verbose)? else {
+        let Some(game) = serve(exi, &mut library, &mut cache, &stop, verbose)? else {
             break;
         };
         if stop.load(Ordering::Relaxed) {
@@ -391,7 +485,7 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_or_incompatible_reports() {
-        let mut bytes = header(REPORT, 3, 0x100, 7, 10, 0);
+        let mut bytes = header(REPORT, 3, 0x100, 7, 10, 0, 0);
         assert_eq!(
             report(&bytes),
             Some(Report {
@@ -400,17 +494,36 @@ mod tests {
                 displayed: 7,
                 ticks: 10,
                 pointer: None,
+                battery: None,
+                have_ios: false,
             })
         );
         assert!(report(&bytes[..31]).is_none());
-        assert!(report(&header(REPORT - 1, 3, 0, 7, 10, 0)).is_none());
+        assert!(report(&header(REPORT - 1, 3, 0, 7, 10, 0, 0)).is_none());
         bytes[29] ^= 1;
         assert!(report(&bytes).is_none());
     }
 
     #[test]
+    fn remote_charge_and_inventory_are_covered_by_the_report_checksum() {
+        let mut data = header(REPORT, 1, 0, 0, 1, 0, 0x800004c8);
+        let input = report(&data).unwrap();
+        assert_eq!(input.battery, Some((4, 4)));
+        assert!(input.have_ios);
+        data[27] ^= 1;
+        assert!(report(&data).is_none());
+        assert_eq!(
+            report(&header(REPORT, 1, 0, 0, 1, 0, 0x0110))
+                .unwrap()
+                .battery,
+            Some((1, 1))
+        );
+        assert!(report(&header(REPORT, 1, 0, 0, 1, 0, 0x0501)).is_none());
+    }
+
+    #[test]
     fn pointer_is_checked_and_only_hits_populated_tiles_on_the_current_page() {
-        let mut data = header(REPORT, 1, 0x100, 3, 1, 0x80e60056);
+        let mut data = header(REPORT, 1, 0x100, 3, 1, 0x80e60056, 0);
         let point = report(&data).unwrap().pointer.unwrap();
         assert_eq!(point, (230, 86));
         assert_eq!(ui::hit(0, 8, point), Some(1));
@@ -422,7 +535,7 @@ mod tests {
         data[21] ^= 1;
         assert!(report(&data).is_none());
         for bad in [1, 0x82800000, 0x800001e0] {
-            assert!(report(&header(REPORT, 1, 0, 3, 1, bad)).is_none());
+            assert!(report(&header(REPORT, 1, 0, 3, 1, bad, 0)).is_none());
         }
     }
 
@@ -455,6 +568,7 @@ mod tests {
             image::Progress::Joining(5),
             image::Progress::Expanding(100),
             image::Progress::Converting(47),
+            image::Progress::Verifying(42),
             image::Progress::Finalising,
         ] {
             let bytes = ui::progress(stage, 3);
@@ -474,11 +588,12 @@ mod tests {
             .map(|_| Entry {
                 path: PathBuf::new(),
                 gc: false,
+                ios: None,
                 kind: "WII ELF",
                 label: "X".repeat(39),
             })
             .collect();
-        let data = ui::draw(&entries, 0, Some("FAILED - CHECK HOST"));
+        let data = ui::draw(&entries, 0, Some("FAILED - CHECK HOST"), Some((1, 4)), None);
         assert!(data.len().next_multiple_of(32) <= MAX_FRAME);
         assert_eq!(data.len() % 4, 0);
     }

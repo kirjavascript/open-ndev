@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include <gccore.h>
@@ -54,7 +55,29 @@ static int ram(uint32_t offset, void *data, uint32_t len, int write) {
     return ok;
 }
 
-static uint32_t pad(uint32_t *pointer) {
+static int report_ios(void) {
+    uint32_t count;
+    if (ES_GetNumTitles(&count) < 0 || !count || count > 4096)
+        return 0;
+    uint64_t *titles = memalign(32, count * sizeof(*titles));
+    if (!titles)
+        return 0;
+    _Alignas(32) uint8_t slots[32] = {0};
+    int ok = ES_GetTitles(titles, count) >= 0;
+    if (ok) {
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t id = titles[i];
+            if ((titles[i] >> 32) == 1 && id >= 3 && id < 256)
+                slots[id / 8] |= 1u << (id % 8);
+        }
+    }
+    free(titles);
+    return ok && ram(0x1fe0, slots, sizeof(slots), 1);
+}
+
+static uint32_t pad(uint32_t *pointer, uint32_t *battery) {
+    static uint32_t last_status;
+    *battery = 0;
     static int anchor_x, anchor_y, hidden;
     int x = -1, y = -1;
     PAD_ScanPads();
@@ -63,6 +86,13 @@ static uint32_t pad(uint32_t *pointer) {
     for (int i = WPAD_CHAN_0; i <= WPAD_CHAN_3; i++) {
         if (WPAD_Probe(i, NULL) != WPAD_ERR_NONE)
             continue;
+        if (!*battery) {
+            if (ticks() - last_status >= 30u * 60750000u) {
+                WPAD_PadStatus(i);
+                last_status = ticks();
+            }
+            *battery = ((i + 1) << 8) | WPAD_BatteryLevel(i);
+        }
         const ir_t *ir = &WPAD_Data(i)->ir;
         if (x < 0 && ir->valid && ir->x >= 0 && ir->x < 640 && ir->y >= 0 && ir->y < 480) {
             x = (int)ir->x;
@@ -74,6 +104,7 @@ static uint32_t pad(uint32_t *pointer) {
         if (remote & WPAD_BUTTON_UP) buttons |= PAD_BUTTON_UP;
         if (remote & WPAD_BUTTON_DOWN) buttons |= PAD_BUTTON_DOWN;
         if (remote & WPAD_BUTTON_A) buttons |= PAD_BUTTON_A;
+        if (remote & WPAD_BUTTON_B) buttons |= PAD_BUTTON_B;
         if (remote & WPAD_BUTTON_MINUS) buttons |= PAD_TRIGGER_L;
         if (remote & WPAD_BUTTON_PLUS) buttons |= PAD_TRIGGER_R;
     }
@@ -152,15 +183,16 @@ int main(void) {
         transfer(5);
     }
     release_exi();
+    int have_ios = report_ios();
     _Alignas(32) uint32_t report[8], reply[8];
     uint32_t session = ticks() | 1, displayed = 0;
     for (;;) {
         report[0] = 0x4e445632; // NDV2
         report[1] = session;
-        report[2] = pad(&report[5]);
+        report[2] = pad(&report[5], &report[6]);
         report[3] = displayed;
         report[4] = ticks();
-        report[6] = 0;
+        if (have_ios) report[6] |= 0x80000000u;
         report[7] = checksum(report);
         ram(0, report, 32, 1);
         int changed = receive(session, displayed, reply);

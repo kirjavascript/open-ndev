@@ -62,9 +62,18 @@ fn retail_wii(file: &File) -> io::Result<bool> {
     if header[0x18..0x1c] != 0x5d1c9ea3u32.to_be_bytes() {
         return Ok(false);
     }
-    // Update partitions can precede the game. Inspect the game ticket's issuer.
+    let Some(part) = game_partition(file, 0)? else {
+        return Ok(false);
+    };
+    let mut issuer = [0; 15];
+    file.read_exact_at(&mut issuer, part + 0x140)?;
+    Ok(&issuer == b"Root-CA00000001")
+}
+
+// Update partitions can precede the game. Offsets are relative to the disc, not the SDK header.
+pub fn game_partition(file: &File, base: u64) -> io::Result<Option<u64>> {
     let mut table = [0; 8];
-    file.read_exact_at(&mut table, 0x40000)?;
+    file.read_exact_at(&mut table, base + 0x40000)?;
     let word = |buf: &[u8]| u32::from_be_bytes(buf[..4].try_into().unwrap()) as u64;
     let count = word(&table);
     let offset = word(&table[4..]) * 4;
@@ -73,14 +82,12 @@ fn retail_wii(file: &File) -> io::Result<bool> {
     }
     for i in 0..count {
         let mut entry = [0; 8];
-        file.read_exact_at(&mut entry, offset + i * 8)?;
+        file.read_exact_at(&mut entry, base + offset + i * 8)?;
         if word(&entry[4..]) == 0 {
-            let mut issuer = [0; 15];
-            file.read_exact_at(&mut issuer, word(&entry) * 4 + 0x140)?;
-            return Ok(&issuer == b"Root-CA00000001");
+            return Ok(Some(base + word(&entry) * 4));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub fn stop_flag() -> io::Result<Arc<AtomicBool>> {
@@ -107,6 +114,7 @@ pub enum Progress {
     Joining(u8),
     Expanding(u8),
     Converting(u8),
+    Verifying(u8),
     Finalising,
 }
 
