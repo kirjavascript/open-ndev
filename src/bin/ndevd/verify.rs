@@ -2,7 +2,8 @@ use ndev::{
     dlffile,
     image::{self, Progress},
 };
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::fs;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -151,59 +152,117 @@ fn hashes(path: &Path, stop: &AtomicBool, update: &mut dyn FnMut(Progress)) -> i
             .lines()
             .any(|l| l.trim() == "Disc image verified with 0 errors.");
     }
-    Ok(child.wait()?.success() && verified)
+    let status = child.wait()?;
+    if !status.success() || !verified {
+        return Err(io::Error::other(format!(
+            "rvthtool verification incomplete: {status}"
+        )));
+    }
+    Ok(true)
 }
 
-#[derive(Default)]
-pub struct Cache(HashMap<PathBuf, (u64, u64, i64, i64)>);
+type Stamp = (u64, u64, i64, i64);
 
-impl Cache {
-    pub fn check(
-        &mut self,
-        disc: &dlffile::DiscFile,
-        installed: Option<&[u8; 32]>,
-        stop: &AtomicBool,
-        update: &mut dyn FnMut(Progress),
-    ) -> io::Result<Option<String>> {
-        let path = &disc.dlf_path;
-        let base = disc.sdk_header_offset;
-        let file = File::open(path)?;
-        let mut header = [0; 32];
-        file.read_exact_at(&mut header, base)?;
-        if header[28..32] == nod::GCN_MAGIC {
-            gamecube(&file, base, disc.get_size())?;
-            return Ok(None);
-        }
-        if header[24..28] != nod::WII_MAGIC {
-            return Err(io::Error::other("Unknown disc header"));
-        }
-        let slot = ios(&file, base)?;
-        let mut warnings = Vec::new();
-        if missing(Some(slot), installed).is_some() {
-            warnings.push(format!("IOS{slot} MISSING"));
-        }
-        let stamp = || -> io::Result<_> {
-            let m = path.metadata()?;
-            Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
-        };
-        let before = stamp()?;
-        if self.0.get(path) != Some(&before) {
-            match hashes(path, stop, update) {
-                Ok(true) => {
-                    if before != stamp()? {
-                        return Err(io::Error::other("Image changed during verification"));
-                    }
-                    self.0.insert(path.clone(), before);
-                }
-                Ok(false) => warnings.push("HASH CHECK FAILED".into()),
-                Err(e) => {
-                    eprintln!("rvthtool verify: {e}");
-                    warnings.push("NOT VERIFIED".into());
-                }
-            }
-        }
-        Ok((!warnings.is_empty()).then(|| warnings.join(" / ")))
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    let m = path.metadata()?;
+    Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+pub fn inspect(disc: &dlffile::DiscFile) -> io::Result<Option<u8>> {
+    let base = disc.sdk_header_offset;
+    let file = File::open(&disc.dlf_path)?;
+    let mut header = [0; 32];
+    file.read_exact_at(&mut header, base)?;
+    if header[28..32] == nod::GCN_MAGIC {
+        gamecube(&file, base, disc.get_size())?;
+        return Ok(None);
     }
+    if header[24..28] != nod::WII_MAGIC {
+        return Err(io::Error::other("Unknown disc header"));
+    }
+    ios(&file, base).map(Some)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    sources: Vec<Stamp>,
+    converted: Option<Stamp>,
+    passed: bool,
+}
+
+fn sources(path: &Path) -> io::Result<Vec<Stamp>> {
+    image::parts(path)?.iter().map(|p| stamp(p)).collect()
+}
+
+fn record_path(dir: &Path, path: &Path) -> io::Result<PathBuf> {
+    let (dev, ino, ..) = stamp(path)?;
+    Ok(dir.join(format!("{dev}-{ino}.json")))
+}
+
+impl Record {
+    fn current(&self, path: &Path) -> bool {
+        self.converted
+            .is_none_or(|s| stamp(&image::converted_path(path)).ok() == Some(s))
+            && sources(path).ok().as_ref() == Some(&self.sources)
+    }
+    fn save(&self, dir: &Path, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let file = record_path(dir, path)?;
+        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        fs::rename(tmp, file)
+    }
+    fn load(dir: &Path, path: &Path) -> Option<Self> {
+        let data = fs::read(record_path(dir, path).ok()?).ok()?;
+        let result: Self = serde_json::from_slice(&data).ok()?;
+        result.current(path).then_some(result)
+    }
+}
+
+pub fn status(path: &Path) -> &'static str {
+    let result = image::cache_dir()
+        .ok()
+        .and_then(|dir| Record::load(&dir.join("verification"), path));
+    match result {
+        Some(r) if r.passed => "verified",
+        Some(_) => "failed",
+        None => "unchecked",
+    }
+}
+
+pub fn manual(
+    input: &Path,
+    stop: &AtomicBool,
+    update: &mut dyn FnMut(Progress),
+) -> ndev::Result<bool> {
+    let before = sources(input)?;
+    let path = image::convert_with_progress(input, stop, Some(update))?;
+    let converted = if path != input {
+        Some(stamp(&path)?)
+    } else {
+        None
+    };
+    let passed = match super::open_disc(&path).and_then(|disc| Ok(inspect(&disc)?)) {
+        Ok(Some(_)) => hashes(&path, stop, update)?,
+        Ok(None) => true,
+        Err(e) => {
+            eprintln!("Disc layout check failed: {e}");
+            false
+        }
+    };
+    let result = Record {
+        sources: before,
+        converted,
+        passed,
+    };
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "Verification cancelled").into());
+    }
+    if !result.current(input) {
+        return Err(io::Error::other("Image changed during verification").into());
+    }
+    result.save(&image::cache_dir()?.join("verification"), input)?;
+    Ok(passed)
 }
 
 #[cfg(test)]
@@ -211,8 +270,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn game_ios_skips_update_and_sdk_header() -> io::Result<()> {
-        let dir = image::Image::new()?;
+    fn game_ios_skips_update_and_sdk_header() -> ndev::Result<()> {
+        let mut dir = image::Image::new()?;
+        dir.path.set_extension("gcm");
         let file = File::options()
             .read(true)
             .write(true)
@@ -221,6 +281,8 @@ mod tests {
         let base = dlffile::SDK_HEADER_SIZE;
         let part = base + 0x50000;
         file.set_len(part + 0x28000)?;
+        file.write_all_at(&dlffile::SDK_HEADER_MAGIC, 0)?;
+        file.write_all_at(&nod::WII_MAGIC, base + 24)?;
         for (i, v) in [2u32, 0x10008, 0x13000, 1, 0x14000, 0]
             .into_iter()
             .enumerate()
@@ -242,6 +304,14 @@ mod tests {
         let mut slots = [0; 32];
         assert_eq!(missing(slot, None), None);
         assert_eq!(missing(slot, Some(&slots)), Some(36));
+        let disc = crate::prepare(
+            &dir.path,
+            false,
+            Some(&slots),
+            &AtomicBool::new(false),
+            &mut |_| panic!("unexpected verification on launch"),
+        )?;
+        assert_eq!(disc.warning.as_deref(), Some("IOS36 MISSING"));
         slots[4] = 16;
         assert_eq!(missing(slot, Some(&slots)), None);
         file.set_len(part + 0x27fff)?;
@@ -275,6 +345,39 @@ mod tests {
         assert!(gamecube(&file, 0, 0x3fff).is_err());
         file.write_all_at(&u32::MAX.to_be_bytes(), 0x3208)?;
         assert!(gamecube(&file, 0, 0x4000).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn both_results_survive_reload_only_while_inputs_match() -> io::Result<()> {
+        let tmp = image::Image::new()?;
+        let input = tmp.dir().join("game.wbfs");
+        let part = input.with_extension("wbf1");
+        let disc = image::converted_path(&input);
+        for path in [&input, &part, &disc] {
+            fs::write(path, b"disc")?;
+        }
+        for passed in [true, false] {
+            let record = Record {
+                sources: sources(&input)?,
+                converted: Some(stamp(&disc)?),
+                passed,
+            };
+            record.save(tmp.dir(), &input)?;
+            assert_eq!(Record::load(tmp.dir(), &input).unwrap().passed, passed);
+        }
+        for path in [&input, &part, &disc] {
+            Record {
+                sources: sources(&input)?,
+                converted: Some(stamp(&disc)?),
+                passed: true,
+            }
+            .save(tmp.dir(), &input)?;
+            let replacement = tmp.dir().join("new");
+            fs::write(&replacement, b"edit")?;
+            fs::rename(replacement, path)?;
+            assert!(Record::load(tmp.dir(), &input).is_none());
+        }
         Ok(())
     }
 

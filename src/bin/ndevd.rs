@@ -1,7 +1,15 @@
+#[path = "ndevd/control.rs"]
+mod control;
+#[path = "ndevd/drive.rs"]
+mod drive;
+#[path = "ndevd/http.rs"]
+mod http;
 #[path = "ndevd/library.rs"]
 mod library;
 #[path = "ndev_run/package.rs"]
 mod package;
+#[path = "ndevd/telemetry.rs"]
+mod telemetry;
 #[path = "ndevd/ui.rs"]
 mod ui;
 #[path = "ndevd/verify.rs"]
@@ -104,10 +112,18 @@ struct Disc {
     warning: Option<String>,
 }
 
+fn open_disc(path: &Path) -> ndev::Result<dlffile::DiscFile> {
+    if dlffile::detect_type(path) != dlffile::DiscType::Dlf
+        && path.metadata()?.len() < dlffile::SDK_HEADER_SIZE
+    {
+        return Err(io::Error::other("Truncated disc image").into());
+    }
+    dlffile::open(path)
+}
+
 fn prepare(
     input: &Path,
     gc: bool,
-    cache: &mut verify::Cache,
     installed: Option<&[u8; 32]>,
     stop: &AtomicBool,
     update: &mut dyn FnMut(image::Progress),
@@ -117,209 +133,17 @@ fn prepare(
         Some(file) => file.path.clone(),
         None => image::convert_with_progress(input, stop, Some(update))?,
     };
-    if dlffile::detect_type(&path) != dlffile::DiscType::Dlf
-        && path.metadata()?.len() < dlffile::SDK_HEADER_SIZE
-    {
-        return Err(io::Error::other("Truncated disc image").into());
-    }
-    let file = dlffile::open(&path)?;
+    let file = open_disc(&path)?;
     let warning = if image.is_some() || file.disc_type == dlffile::DiscType::Dlf {
         None
     } else {
-        cache.check(&file, installed, stop, update)?
+        verify::missing(verify::inspect(&file)?, installed).map(|slot| format!("IOS{slot} MISSING"))
     };
     Ok(Disc {
         file,
         warning,
         _image: image,
     })
-}
-
-fn serve(
-    exi: &ExiDevice,
-    library: &mut Library,
-    cache: &mut verify::Cache,
-    stop: &AtomicBool,
-    verbose: bool,
-) -> ndev::Result<Option<Disc>> {
-    let mut last = None;
-    let mut selected = 0;
-    let mut held = 0;
-    let mut session = 0;
-    let mut frame = 0;
-    let mut prepared: Option<ndev::Result<Disc>> = None;
-    let mut preparing = false;
-    let mut ready = None;
-    let mut confirm: Option<Disc> = None;
-    let mut installed = None;
-    let mut battery = None;
-    while !stop.load(Ordering::Relaxed) {
-        sleep(Duration::from_millis(8));
-        let Some(input) = report(&exi.read_shared_memory(0, 32)?) else {
-            continue;
-        };
-        // EXI RAM survives a console reset. Wait for two live samples, not a stale button.
-        let prev = last.replace((input.session, input.ticks));
-        if !matches!(prev, Some((s,t)) if s == input.session && t != input.ticks) {
-            continue;
-        }
-        let mut status = None;
-        let pressed = input.buttons & !held;
-        let message;
-        if session != input.session {
-            session = input.session;
-            frame = input.displayed;
-            preparing = false;
-            prepared = None;
-            ready = None;
-            confirm = None;
-            installed = if input.have_ios {
-                let slots: [u8; 32] = exi
-                    .read_shared_memory(0x1fe0, 32)?
-                    .try_into()
-                    .map_err(|_| io::Error::other("Short IOS inventory"))?;
-                eprintln!(
-                    "Installed IOS: {:?}",
-                    (3..=255u8)
-                        .filter(|n| verify::missing(Some(*n), Some(&slots)).is_none())
-                        .collect::<Vec<_>>()
-                );
-                Some(slots)
-            } else {
-                eprintln!("IOS inventory unavailable");
-                None
-            };
-            eprintln!("EXI: menu connected ({session:08x})");
-        } else if input.displayed != frame {
-            continue;
-        } else if ready.is_some() {
-            return Ok(ready);
-        } else if confirm.is_some() {
-            held = input.buttons;
-            if pressed & 0x200 != 0 {
-                confirm = None;
-            } else if pressed & 0x100 != 0 {
-                ready = confirm.take();
-                status = Some("STARTING");
-            } else {
-                continue;
-            }
-        } else if let Some(result) = prepared.take() {
-            match result {
-                Ok(disc) => {
-                    if let Some(warning) = &disc.warning {
-                        eprintln!("Launch warning: {warning}");
-                        message = format!("{warning}  A GO  B BACK");
-                        status = Some(message.as_str());
-                        confirm = Some(disc);
-                    } else {
-                        ready = Some(disc);
-                        status = Some("STARTING");
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Launch failed: {e}");
-                    status = Some("CHECK FAILED - SEE HOST");
-                }
-            }
-        } else if preparing {
-            preparing = false;
-            let entry = &library.entries[selected];
-            eprintln!("EXI: launching {}", entry.path.display());
-            let mut next = Instant::now();
-            let mut last_stage = None;
-            let mut tick = 0u16;
-            let mut error = None;
-            prepared = Some(prepare(
-                &entry.path,
-                entry.gc,
-                cache,
-                installed.as_ref(),
-                stop,
-                &mut |stage| {
-                    if error.is_some() || Instant::now() < next {
-                        return;
-                    }
-                    next = Instant::now() + Duration::from_millis(150);
-                    if last_stage == Some(stage)
-                        && !matches!(
-                            stage,
-                            image::Progress::Reading | image::Progress::Finalising
-                        )
-                    {
-                        return;
-                    }
-                    match exi.read_shared_memory(0, 32) {
-                        Ok(data)
-                            if report(&data)
-                                .is_some_and(|r| r.session == session && r.displayed == frame) =>
-                        {
-                            frame = frame.wrapping_add(1);
-                            error = present(exi, session, frame, ui::progress(stage, tick)).err();
-                            tick = tick.wrapping_add(1);
-                            last_stage = Some(stage);
-                        }
-                        Ok(_) => (),
-                        Err(e) => error = Some(e),
-                    }
-                },
-            ));
-            if let Some(e) = error {
-                return Err(e);
-            }
-            continue;
-        } else if library.poll(&mut selected) {
-            eprintln!("Library updated: {} entries", library.entries.len());
-        } else if library.entries.is_empty() {
-            if battery == input.battery {
-                continue;
-            }
-        } else {
-            held = input.buttons;
-            let count = library.entries.len();
-            let next = match (ui::turn_page(selected, count, pressed), input.pointer) {
-                (Some(i), _) => i,
-                (None, Some(point)) => match ui::hit(selected, count, point) {
-                    Some(i) => i,
-                    None if battery != input.battery && pressed == 0 => selected,
-                    None => continue,
-                },
-                (None, None) => ui::navigate(selected, count, pressed),
-            };
-            if pressed & 0x100 != 0 {
-                preparing = true;
-                status = Some("PREPARING IMAGE");
-            } else if next == selected && battery == input.battery {
-                continue;
-            }
-            selected = next;
-        }
-        held = input.buttons;
-        frame = frame.wrapping_add(1);
-        if battery != input.battery && verbose {
-            eprintln!("Remote battery: {:?}", input.battery);
-        }
-        battery = input.battery;
-        let commands = ui::draw(
-            &library.entries,
-            selected,
-            status,
-            battery,
-            installed.as_ref(),
-        );
-        if verbose {
-            eprintln!(
-                "EXI: frame {frame}, {} bytes, {}",
-                commands.len(),
-                library
-                    .entries
-                    .get(selected)
-                    .map_or("empty", |entry| entry.label.as_str())
-            );
-        }
-        present(exi, session, frame, commands)?;
-    }
-    Ok(None)
 }
 
 fn switch(
@@ -358,7 +182,9 @@ fn main() -> ndev::Result<()> {
     let mut verbose = false;
     let mut attach = false;
     let mut preview = None;
-    let usage = "Usage: ndevd [--attach | --preview <tile>] [-v] [-f firmware] [--hbc hbc-launch.dol] <folder>";
+    let mut http = None;
+    let mut origin = None;
+    let usage = "Usage: ndevd [--attach | --preview <tile>] [--http 127.0.0.1:8080 [--origin https://host]] [-v] [-f firmware] [--hbc hbc-launch.dol] <folder>";
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -367,6 +193,15 @@ fn main() -> ndev::Result<()> {
         };
         match arg.to_str() {
             Some("-v") => verbose = true,
+            Some("--http") => {
+                http = Some(
+                    path()?
+                        .to_string_lossy()
+                        .parse()
+                        .map_err(|_| io::Error::other("Expected --http IP:port"))?,
+                )
+            }
+            Some("--origin") => origin = Some(path()?.to_string_lossy().into_owned()),
             Some("--attach") if preview.is_none() => attach = true,
             Some("--preview") if !attach => {
                 preview = Some(
@@ -386,6 +221,9 @@ fn main() -> ndev::Result<()> {
             }
             _ => return Err(io::Error::other(usage).into()),
         }
+    }
+    if origin.is_some() && http.is_none() || preview.is_some() && http.is_some() {
+        return Err(io::Error::other(usage).into());
     }
     let dir = dir.ok_or_else(|| io::Error::other(usage))?.canonicalize()?;
     let mut library = Library::new(dir.clone(), hbc)?;
@@ -411,63 +249,128 @@ fn main() -> ndev::Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    ndev::usb::init()?;
-    let mut emu = if attach {
-        None
-    } else {
-        // EXI2 can disconnect on the final firmware write before returning a handle.
-        drop(firmware::ensure_all_exi_ready(fw.as_deref(), verbose)?);
-        let di = firmware::ensure_di_ready(0, fw.as_deref(), verbose)?;
-        Some(odem::create_with_start(
-            di,
-            dlffile::open(&menu.path)?,
-            verbose,
-        )?)
-    };
-    let count = ndev::usb::enumerate::<fn(&str) -> bool>(ndev::NDEV_VID, ndev::NDEV_EXI_PID, None)?;
-    if count != 2 {
-        return Err(io::Error::other(format!("Expected two EXI bridges, found {count}")).into());
-    }
-    let bridges = [ndev::exitousb::open(0)?, ndev::exitousb::open(1)?];
-    let (menu_port, reset_port) = bridge_order(bridges.each_ref().map(|dev| dev.usb.bcd_device))?;
-    if verbose {
-        eprintln!("MrEXI: device {menu_port}, EXI2 reset: device {reset_port}");
-    }
-    let exi = &bridges[menu_port];
-    let reset = &bridges[reset_port];
-    let mut cache = verify::Cache::default();
+    let mut ctl = control::Control::new(http, origin, stop.clone(), verbose)?;
+    ctl.library(&library, None, true);
     loop {
-        eprintln!("Serving menu. Press Ctrl+C to stop.");
-        let Some(game) = serve(exi, &mut library, &mut cache, &stop, verbose)? else {
-            break;
+        ctl.log("daemon", "info", "Connecting to NDEV");
+        ctl.publish();
+        let device = Session {
+            fw: fw.as_deref(),
+            attach,
+            verbose,
+            stop: &stop,
+            back: &back,
+            menu: &menu,
         };
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        back.store(false, Ordering::Relaxed);
-        drop(emu.take());
-        let mut playing = switch(game.file, reset, verbose, &stop)?;
-        eprintln!("Return to menu: kill -USR1 {}", std::process::id());
-        while playing.is_running() && !stop.load(Ordering::Relaxed) && !back.load(Ordering::Relaxed)
-        {
-            if playing.eject_requested() {
-                eprintln!("Disc ejected. Returning to menu.");
-                break;
+        match device.run(&mut ctl, &mut library) {
+            Ok(()) => break,
+            Err(e) if !ctl.enabled() => return Err(e),
+            Err(e) => {
+                eprintln!("NDEV disconnected: {e}");
+                ctl.clear_run();
+                ctl.status.hardware.bridges.clear();
+                ctl.finish("disconnected", Some(e.to_string()));
+                ctl.reject_queued();
             }
-            if playing.wii_rebooted() {
-                eprintln!("Wii disc reboot detected. Returning to menu.");
+        }
+        let mut selected = 0;
+        while !stop.load(Ordering::Relaxed) {
+            if library.poll(&mut selected) {
+                ctl.library(&library, None, true);
+            }
+            if let Some(control::Action::Reconnect) = ctl.poll(&library) {
                 break;
             }
             sleep(Duration::from_millis(50));
         }
-        if stop.load(Ordering::Relaxed) || !playing.is_running() {
+        if stop.load(Ordering::Relaxed) {
             break;
         }
-        let file = dlffile::open(&menu.path)?;
-        playing.stop();
-        emu = Some(switch(file, reset, verbose, &stop)?);
+        attach = false;
     }
+    stop.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+struct Session<'a> {
+    fw: Option<&'a Path>,
+    attach: bool,
+    verbose: bool,
+    stop: &'a AtomicBool,
+    back: &'a AtomicBool,
+    menu: &'a image::Image,
+}
+impl Session<'_> {
+    fn run(self, ctl: &mut control::Control, library: &mut Library) -> ndev::Result<()> {
+        let Self {
+            fw,
+            attach,
+            verbose,
+            stop,
+            back,
+            menu,
+        } = self;
+        ndev::usb::init()?;
+        let describe = |di: &ditousb::DiDevice| {
+            let mut label = format!("DI {:04x}", di.usb.bcd_device);
+            if let Ok(bytes) = di.read_register(0x1e, 1) {
+                label.push_str(&format!(
+                    " FPGA {}",
+                    u16::from_le_bytes([bytes[0], bytes[1]])
+                ));
+            }
+            label
+        };
+        let emu = if attach {
+            if ctl.enabled() {
+                let di = ditousb::open(0)?;
+                ctl.status.hardware.bridges.push(describe(&di));
+            }
+            None
+        } else {
+            // EXI2 can disconnect on the final firmware write before returning a handle.
+            drop(firmware::ensure_all_exi_ready(fw, verbose)?);
+            let di = firmware::ensure_di_ready(0, fw, verbose)?;
+            if ctl.enabled() {
+                ctl.status.hardware.bridges.push(describe(&di));
+            }
+            Some(odem::create_with_start(
+                di,
+                dlffile::open(&menu.path)?,
+                verbose,
+            )?)
+        };
+        let count =
+            ndev::usb::enumerate::<fn(&str) -> bool>(ndev::NDEV_VID, ndev::NDEV_EXI_PID, None)?;
+        if count != 2 {
+            return Err(
+                io::Error::other(format!("Expected two EXI bridges, found {count}")).into(),
+            );
+        }
+        let bridges = [ndev::exitousb::open(0)?, ndev::exitousb::open(1)?];
+        let (menu_port, reset_port) =
+            bridge_order(bridges.each_ref().map(|dev| dev.usb.bcd_device))?;
+        if verbose {
+            eprintln!("MrEXI: device {menu_port}, EXI2 reset: device {reset_port}");
+        }
+        let exi = &bridges[menu_port];
+        let reset = &bridges[reset_port];
+
+        ctl.status.hardware.bridges.extend([
+            format!("MrEXI {:04x}", exi.usb.bcd_device),
+            format!("EXI2 {:04x}", reset.usb.bcd_device),
+        ]);
+        ctl.publish();
+        drive::Device {
+            exi,
+            reset,
+            menu_path: &menu.path,
+            stop,
+            back,
+            verbose,
+        }
+        .drive(emu, library, ctl)
+    }
 }
 
 #[cfg(test)]

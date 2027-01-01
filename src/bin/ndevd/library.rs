@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,16 @@ pub struct Entry {
     pub ios: Option<u8>,
     pub label: String,
     pub kind: &'static str,
+}
+
+impl Entry {
+    pub fn can_verify(&self) -> bool {
+        matches!(self.kind, "WII" | "GC" | "DISC")
+            && !self
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dlf"))
+    }
 }
 
 fn disc_title(path: &Path, ext: &str) -> Option<(&'static str, String, Option<u8>)> {
@@ -148,6 +158,7 @@ struct FileState {
     path: PathBuf,
     size: u64,
     modified: std::time::SystemTime,
+    changed: (i64, i64),
 }
 
 fn snapshot(dir: &Path) -> io::Result<Vec<FileState>> {
@@ -162,6 +173,7 @@ fn snapshot(dir: &Path) -> io::Result<Vec<FileState>> {
             path: item.path(),
             size: meta.len(),
             modified: meta.modified()?,
+            changed: (meta.ctime(), meta.ctime_nsec()),
         });
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -215,9 +227,8 @@ impl Library {
         }
         let entries = scan(&self.dir, self.hbc.as_deref())?;
         self.pending = false;
-        if self.entries == entries {
-            return Ok(false);
-        }
+        // A replaced disc may keep its title but invalidate its verification result.
+
         *selected = self
             .entries
             .get(*selected)

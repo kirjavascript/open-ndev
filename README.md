@@ -44,11 +44,15 @@ Start with a freshly powered NDEV. Press a button on a Wii Remote already paired
 
 The header shows the first connected Wii Remote and its approximate charge in four bars. The client reads installed IOS slots from the console at startup. A red IOS label means the game requests a missing slot. This checks presence, not whether an IOS is functional. If the inventory is unavailable, the launcher skips these warnings.
 
-**Before launch**, `ndevd` checks the prepared image. For Wii discs it reads the game partition's required IOS and runs `rvthtool verify`. Successful checks are reused for unchanged files until the daemon exits. A missing IOS, unavailable verifier or hash failure prompts **A** to proceed or **B** to cancel. Scrubbed images may fail hash checks even if they boot. GameCube discs have no equivalent embedded hashes, so the launcher checks the boot layout, executable and file bounds instead. Invalid layouts stop the launch. DLF layouts and temporary discs built from DOL/ELF files skip disc verification.
+**Before launch**, `ndevd` checks the disc layout and required IOS without hashing the image. A missing IOS prompts **A** to proceed or **B** to cancel. Invalid layouts stop the launch. Use **Verify** in the dashboard to check a disc without launching it. Wii verification runs `rvthtool verify`. GameCube discs have no equivalent embedded hashes, so verification checks the boot layout, executable and file bounds. DLF layouts and temporary DOL/ELF discs skip verification.
 
 **Return to the menu:** Press **Eject** on the NDEV during a game. For Wii games, try **HOME → Wii Menu**. If the NDEV starts booting the disc again after a drive reset, `ndevd` returns to the launcher instead. This detects a repeat Wii disc boot, not the button press itself. Normal motor stops and drive resets alone are ignored. To return manually from a second terminal, run the `kill -USR1 <pid>` command printed by `ndevd` when it launches the game. This remounts the menu and resets the console. Save first and wait for any writes to finish. There is no in-game controller shortcut: the menu client stops running when a game boots. Ctrl+C stops the host instead.
 
 The launcher watches one directory while the menu is open. New, renamed and removed files appear after two stable polls (about a second). The selection follows the same file when possible. The footer shows conversion progress per stage and animates while the total is unknown. Use `.gc.dol` for GameCube executables. Other `.dol` and `.elf` files use Wii mode. Add `--hbc /path/to/hbc-launch.dol` for a dedicated Homebrew Channel tile using a standalone launchable build. It does not install channels or load WADs.
+
+#### Developer console
+
+Add `--http 127.0.0.1:8080` to the usual `ndevd` command to enable the [browser dashboard and HTTP API](homebrew/dashboard.md). Open http://127.0.0.1:8080 without logging in. Use `--origin` with a private HTTPS proxy for authenticated network access. Drop a trusted Wii ELF/DOL or native GameCube DOL to run it, browse the library, inspect DI activity or return to the launcher. No HTTP listener is started by default.
 
 #### Launcher development
 

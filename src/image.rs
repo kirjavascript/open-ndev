@@ -13,7 +13,7 @@ pub struct Image {
     dir: PathBuf,
 }
 
-fn cache_dir() -> io::Result<PathBuf> {
+pub fn cache_dir() -> io::Result<PathBuf> {
     env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -210,7 +210,7 @@ fn extract(
     }
 }
 
-fn parts(input: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn parts(input: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = vec![input.to_owned()];
     if input
         .extension()
@@ -252,7 +252,7 @@ fn parts(input: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn converted_path(input: &Path) -> PathBuf {
+pub fn converted_path(input: &Path) -> PathBuf {
     if input
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gcm"))

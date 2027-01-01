@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NDEV · Developer console</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="tux" viewBox="0 0 24 24" shape-rendering="crispEdges">
+      <path fill="#10151f" d="M9 0h6v1H9zM8 1h8v1H8zM7 2h10v1H7zM7 3h10v1H7zM6 4h3v1H6zM11 4h2v1H11zM15 4h3v1H15zM6 5h2v1H6zM11 5h2v1H11zM16 5h2v1H16zM6 6h2v1H6zM10 6h1v1H10zM13 6h1v1H13zM16 6h2v1H16zM6 7h2v1H6zM10 7h1v1H10zM13 7h1v1H13zM16 7h2v1H16zM6 8h3v1H6zM15 8h3v1H15zM6 9h2v1H6zM16 9h2v1H16zM5 10h3v1H5zM16 10h3v1H16zM5 11h2v1H5zM17 11h2v1H17zM4 12h3v1H4zM17 12h3v1H17zM3 13h3v1H3zM18 13h3v1H18zM3 14h3v1H3zM18 14h3v1H18zM2 15h3v1H2zM19 15h3v1H19zM2 16h3v1H2zM19 16h3v1H19zM2 17h3v1H2zM19 17h3v1H19zM2 18h1v1H2zM21 18h1v1H21zM9 22h6v1H9z"/>
+      <path fill="white" d="M9 4h2v1H9zM13 4h2v1H13zM8 5h3v1H8zM13 5h3v1H13zM8 6h2v1H8zM11 6h2v1H11zM14 6h2v1H14zM8 7h2v1H8zM11 7h2v1H11zM14 7h2v1H14zM8 10h2v1H8zM14 10h2v1H14zM7 11h10v1H7zM7 12h10v1H7zM6 13h12v1H6zM6 14h12v1H6zM5 15h14v1H5zM5 16h14v1H5zM5 17h14v1H5zM6 18h12v1H6zM7 19h10v1H7zM8 20h8v1H8zM9 21h6v1H9z"/>
+      <path fill="#ffb608" d="M9 8h6v1H9zM8 9h8v1H8zM10 10h4v1H10zM3 18h3v1H3zM18 18h3v1H18zM2 19h5v1H2zM17 19h5v1H17zM1 20h7v1H1zM16 20h7v1H16zM1 21h8v1H1zM15 21h8v1H15zM3 22h6v1H3zM15 22h6v1H15zM5 23h3v1H5zM16 23h3v1H16z"/>
+    </symbol>
+    <symbol id="brand" viewBox="0 0 114 36" shape-rendering="crispEdges">
+      <use href="#tux" width="36" height="36"/>
+      <path fill="#133553" transform="translate(44 11) scale(1.75)" d="M0 0h3v1H0zM7 0h2v1H7zM10 0h7v1H10zM20 0h8v1H20zM30 0h2v1H30zM37 0h2v1H37zM0 1h4v1H0zM7 1h2v1H7zM10 1h8v1H10zM20 1h8v1H20zM30 1h2v1H30zM37 1h2v1H37zM0 2h5v1H0zM7 2h2v1H7zM10 2h2v1H10zM16 2h3v1H16zM20 2h2v1H20zM30 2h3v1H30zM36 2h3v1H36zM0 3h2v1H0zM3 3h3v1H3zM7 3h2v1H7zM10 3h2v1H10zM17 3h2v1H17zM20 3h6v1H20zM31 3h2v1H31zM36 3h2v1H36zM0 4h2v1H0zM4 4h5v1H4zM10 4h2v1H10zM17 4h2v1H17zM20 4h6v1H20zM31 4h3v1H31zM35 4h3v1H35zM0 5h2v1H0zM5 5h4v1H5zM10 5h2v1H10zM16 5h3v1H16zM20 5h2v1H20zM32 5h2v1H32zM35 5h2v1H35zM0 6h2v1H0zM6 6h3v1H6zM10 6h8v1H10zM20 6h8v1H20zM32 6h5v1H32zM0 7h2v1H0zM7 7h2v1H7zM10 7h7v1H10zM20 7h8v1H20zM33 7h3v1H33z"/>
+    </symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6M20 5v6h-6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h14a4 4 0 0 1 0 8h-2"/></symbol>
+    <symbol id="chip" viewBox="0 0 24 24"><path d="M6 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+    <symbol id="usb" viewBox="0 0 24 24"><path d="M12 16V3m-2 2 2-3 2 3M6 11v2l6 3m6-6v1l-6 3M6 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM17 8h2v2h-2zM12 16v2m0 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4"/></symbol>
+    <symbol id="battery" viewBox="0 0 24 24"><path d="M4 6h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM22 10v4"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="launch" viewBox="0 0 24 24"><path d="M13 3 4 14h7l-1 7 10-12h-8z"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M7 18H6a5 5 0 0 1-.3-10 6.5 6.5 0 0 1 12.6 1A4.5 4.5 0 0 1 18 18h-1M12 21V11m-4 4 4-4 4 4"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Zm-2 4.5 5.5 5.5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></symbol>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="console" viewBox="0 0 24 24"><path d="M4 6l6 6-6 6m9 0h7"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="M9 9h11v12H9zM15 6V3H4v12h2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="disc" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-7 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 12a6 6 0 0 1 6-6"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 8-4 4 4 4m10-8 4 4-4 4M14 5l-4 14"/></symbol>
+    <symbol id="time" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2"/></symbol>
+  </svg>
+  <header>
+    <div class="bar wrap">
+      <h1><svg role="img" aria-label="NDEV"><use href="#brand"/></svg><span>Developer console</span></h1>
+      <span class="badge" id="feed" role="status">Connecting</span>
+      <button id="reconnect" title="Reconnect" aria-label="Reconnect" disabled><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg><span>Reconnect</span></button>
+      <button id="launcher" title="Return to launcher" aria-label="Return to launcher" disabled><svg class="icon" aria-hidden="true"><use href="#back"/></svg><span>Return to launcher</span></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="card overview" aria-label="Device status">
+      <div class="scene">
+        <svg class="landscape" viewBox="0 0 192 60" shape-rendering="crispEdges" aria-hidden="true">
+          <g fill="white">
+            <path d="M33 19v-2h4v-3h3v-2h7v2h3v3h6v2zM95 10V8h6V5h4V3h8v2h3v2h3v1h4v2zM160 17v-2h5v-4h3V9h7v2h3v4h7v2z"/>
+            <path d="M64 25h12v1H64zM87 16h6v1h-6zM179 6h6v1h-6z"/>
+          </g>
+          <path fill="#b6e8f4" d="M0 45h42v-4h9v-3h6v-3h3v-2h4v2h4v3h8v2h6v-4h5v-3h4v-3h4v-3h3v-3h3v-2h6v3h4v3h3v3h4v3h4v3h5v3h25v-4h6v-3h3v-3h4v-3h6v3h4v3h5v4h6v2h6v11H0z"/>
+          <path fill="#fff" d="M94 30h1v-3h3v-3h3v-2h6v3h4v3h3v2h-6v-2h-3v2h-3v2h-3v-2zM161 31v-1h4v-3h6v3h4v2h-6v-1z"/>
+          <path fill="#85d5e8" d="M57 46v-3h23v-2h10v-2h6v-3h4v-3h3v-2h3v3h4v2h4v3h6v3h38v-3h10v-2h6v-3h5v-3h3v-3h4v-3h6v24z"/>
+          <path fill="#65cbdf" d="M0 44h192v16H0z"/>
+          <path fill="#a3e7f4" d="M0 45h192v1H0zM77 48h15v1H77zM83 54h22v1H83zM103 58h18v1h-18zM171 50h12v1h-12zM177 56h15v1h-15zM149 57h13v1h-13z"/>
+          <path fill="#379fbe" d="M110 52h55v2h-8v1h-39v-1h-8z"/>
+          <path fill="#99e6f7" d="M108 47h59v4h-5v2h-48v-2h-6z"/>
+          <path fill="white" d="M108 46h6v-2h5v-2h37v2h6v2h5v2h-6v1h-48v-1h-5zM99 50h6v1h-6zM175 47h12v1h-12z"/>
+          <use href="#tux" x="124" y="20" width="26" height="26"/>
+        </svg>
+        <div class="eyebrow"><span class="badge" id="state">Device</span><span id="run"></span></div>
+        <h2 id="title">Connecting…</h2>
+        <div class="subline"><span id="target"></span><span id="elapsed"></span></div>
+      </div>
+      <div class="hardware">
+        <div><svg class="icon" aria-hidden="true"><use href="#usb"/></svg><span>Bridges</span><strong id="bridges">—</strong></div>
+        <div><svg class="icon" aria-hidden="true"><use href="#grid"/></svg><span>Menu</span><strong id="menu">—</strong></div>
+        <div><svg class="icon" aria-hidden="true"><use href="#battery"/></svg><span>Remote</span><strong id="remote">—</strong></div>
+        <button class="flat" id="ios-toggle" aria-expanded="false" aria-controls="ios"><svg class="icon" aria-hidden="true"><use href="#chip"/></svg><span>IOS</span><strong id="slots">—</strong><svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+      </div>
+      <div id="ios" hidden></div>
+      <div id="job" role="status" hidden>
+        <div class="row"><b id="phase"></b><span id="percent"></span></div>
+        <progress max="100" aria-label="Job progress"></progress>
+        <p id="warning"></p>
+        <p class="error" id="failure"></p>
+        <div class="row end"><button id="cancel">Cancel job</button><button class="primary" id="confirm" hidden>Launch anyway</button></div>
+      </div>
+      <p class="error" id="last-error"></p>
+    </section>
+
+    <aside>
+      <section class="card launch">
+        <div class="row"><h2><svg class="icon" aria-hidden="true"><use href="#launch"/></svg>Launch build</h2>
+          <fieldset aria-label="Upload target">
+            <label><input type="radio" name="platform" value="wii" checked><span>Wii</span></label>
+            <label><input type="radio" name="platform" value="gc"><span>GameCube</span></label>
+          </fieldset>
+        </div>
+        <input id="file" type="file" accept=".dol,.elf" hidden>
+        <button id="drop" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#upload"/></svg>
+          <strong id="drop-text">Drop a .dol or .elf here</strong>
+          <span id="browse">or <b>browse files</b></span>
+        </button>
+        <label class="telemetry"><input type="checkbox" id="telemetry">Enable telemetry for Wii builds</label>
+        <p id="hint">Auto-launches when the launcher is idle.</p>
+      </section>
+      <section class="card catalog" aria-label="Launch sources">
+        <div class="tabs">
+          <button class="flat" id="library" aria-pressed="true">Library <span>0</span></button>
+          <button class="flat" id="uploads" aria-pressed="false">Recent uploads <span>0</span></button>
+        </div>
+        <label class="search"><svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" id="find" placeholder="Search library" aria-label="Search titles"></label>
+        <div class="list" id="items"></div>
+      </section>
+    </aside>
+
+    <section class="card perf">
+      <div class="row">
+        <h2><svg class="icon" aria-hidden="true"><use href="#pulse"/></svg>Performance</h2>
+        <button id="details-toggle" class="flat" aria-controls="details" aria-expanded="false">Run details <svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+      </div>
+      <div id="charts">
+        <figure><figcaption>Throughput</figcaption><strong>—</strong> MiB/s<canvas data-key="mib_s" aria-label="Throughput history"></canvas></figure>
+        <figure><figcaption>Commands</figcaption><strong>—</strong> cmd/s<canvas data-key="commands_s" aria-label="Commands history"></canvas></figure>
+        <figure><figcaption>Latency</figcaption><strong>—</strong> ms<canvas data-key="latency_ms" aria-label="Latency history"></canvas></figure>
+      </div>
+      <dl id="totals">
+        <div><dt>reads</dt><dd id="reads">—</dd></div>
+        <div><dt>bytes</dt><dd id="bytes">—</dd></div>
+        <div><dt>commands</dt><dd id="commands">—</dd></div>
+        <div><dt>errors</dt><dd id="errors">—</dd></div>
+        <div><dt>resets</dt><dd id="resets">—</dd></div>
+      </dl>
+      <div id="details" hidden>
+        <section><h3><svg class="icon" aria-hidden="true"><use href="#time"/></svg>Run timeline</h3><ol id="timeline"></ol></section>
+        <section><h3><svg class="icon" aria-hidden="true"><use href="#chip"/></svg>Target metrics</h3><dl id="metrics"></dl></section>
+      </div>
+    </section>
+
+    <section class="card logs">
+      <div class="tools row">
+        <h2><svg class="icon" aria-hidden="true"><use href="#console"/></svg>Console</h2>
+        <label class="search"><svg class="icon" aria-hidden="true"><use href="#search"/></svg><input id="query" type="search" placeholder="Search logs" aria-label="Search logs"></label>
+        <select id="source" aria-label="Log source"><option value="">All sources</option></select>
+        <select id="level" aria-label="Log level"><option value="">All levels</option></select>
+        <div class="row actions">
+          <button class="flat" id="freeze" title="Pause logs" aria-label="Pause logs" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#pause"/></svg></button>
+          <button class="flat" id="clipboard" title="Copy filtered logs" aria-label="Copy filtered logs"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg></button>
+          <button class="flat" id="export" title="Export filtered logs" aria-label="Export filtered logs"><svg class="icon" aria-hidden="true"><use href="#download"/></svg></button>
+        </div>
+      </div>
+      <div id="output" tabindex="0" role="region" aria-label="Log output"></div>
+      <button id="follow" hidden>Jump to latest <svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+    </section>
+  </main>
+  <div id="notice" role="alert" hidden><span></span><button class="flat" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button></div>
+  <dialog id="prompt" aria-labelledby="question">
+    <h2 id="question"></h2><p id="summary"></p>
+    <p>Save first and wait for writes to finish. This resets the console.</p>
+    <div class="row end"><button id="keep" autofocus>Cancel</button><button id="proceed" class="primary"></button></div>
+  </dialog>
+  <dialog id="login" aria-labelledby="welcome">
+    <form>
+      <svg aria-label="NDEV" class="logo"><use href="#brand"/></svg>
+      <h2 id="welcome">Connect to ndevd</h2>
+      <label>Session token<input type="password" id="token" required autocomplete="off" autofocus></label>
+      <p class="error" role="alert" id="login-error"></p>
+      <button class="primary">Connect</button>
+    </form>
+  </dialog>
+</body>
+</html>

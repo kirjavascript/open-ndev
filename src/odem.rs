@@ -4,7 +4,7 @@ use crate::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
 use libc::{pthread_self, pthread_setschedprio, sched_get_priority_max, SCHED_OTHER};
@@ -120,7 +120,41 @@ impl WiiBoot {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Metrics {
+    pub bytes: u64,
+    pub commands: u64,
+    pub reads: u64,
+    pub errors: u64,
+    pub resets: u64,
+    pub read_micros: u64,
+    pub first_command_ms: Option<u64>,
+    pub first_read_ms: Option<u64>,
+    pub last_error: Option<u32>,
+    pub last_command: Option<u8>,
+}
+
+impl Metrics {
+    fn record_write(&mut self, expected: usize, result: Result<usize>) -> Result<()> {
+        let written = result?;
+        self.bytes += written as u64;
+        if written != expected {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+        }
+        Ok(())
+    }
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 struct EmuState {
+    metrics: Metrics,
+    read_started: Instant,
     drive_state: DriveState,
     cover_state_start: Option<Instant>,
     eject_requested: bool,
@@ -156,6 +190,8 @@ struct EmuState {
 impl EmuState {
     fn new() -> Self {
         Self {
+            metrics: Metrics::default(),
+            read_started: Instant::now(),
             drive_state: DriveState::IdNotRead,
             cover_state_start: None,
             eject_requested: false,
@@ -186,6 +222,25 @@ impl EmuState {
             last_disc_pos: 0,
             verbose: false,
             prefetch: None,
+        }
+    }
+
+    fn record_command(&mut self, opcode: u8) {
+        self.metrics.commands += 1;
+        self.metrics.last_command = Some(opcode);
+        self.metrics.first_command_ms.get_or_insert_with(unix_ms);
+        if opcode == DI_CMD_READ {
+            self.read_started = Instant::now();
+        }
+    }
+
+    fn advance_read(&mut self, chunk: u32) {
+        self.read_addr += chunk as u64;
+        self.read_remaining -= chunk;
+        if self.read_remaining == 0 {
+            self.metrics.read_micros += self.read_started.elapsed().as_micros() as u64;
+            self.metrics.reads += 1;
+            self.metrics.first_read_ms.get_or_insert_with(unix_ms);
         }
     }
 }
@@ -890,6 +945,11 @@ fn handle_read_transfer(
         }
     };
 
+    // DiDevice::write_fifo discards the byte count, including short writes.
+    let mut write = |data: &[u8]| {
+        let result = di.usb.bulk_write(di.ep_fifo_out, data);
+        state.metrics.record_write(data.len(), result)
+    };
     if state.seek_active {
         if let Some(start) = state.seek_start.take() {
             let elapsed = start.elapsed();
@@ -897,7 +957,7 @@ fn handle_read_transfer(
                 let remaining = state.seek_target_ticks - elapsed;
                 if chunk > 8 {
                     let split = chunk as usize - 4;
-                    match di.write_fifo(&buf[..split]) {
+                    match write(&buf[..split]) {
                         Ok(()) => {}
                         Err(e) => {
                             eprintln!("FIFO WRITE FAILED (seek1): {}", e);
@@ -907,7 +967,7 @@ fn handle_read_transfer(
                         }
                     }
                     thread::sleep(remaining);
-                    match di.write_fifo(&buf[split..]) {
+                    match write(&buf[split..]) {
                         Ok(()) => {}
                         Err(e) => {
                             eprintln!("FIFO WRITE FAILED (seek2): {}", e);
@@ -918,7 +978,7 @@ fn handle_read_transfer(
                     }
                 } else {
                     thread::sleep(remaining);
-                    match di.write_fifo(&buf) {
+                    match write(&buf) {
                         Ok(()) => {}
                         Err(e) => {
                             eprintln!("FIFO WRITE FAILED (seek3): {}", e);
@@ -929,7 +989,7 @@ fn handle_read_transfer(
                     }
                 }
             } else {
-                match di.write_fifo(&buf) {
+                match write(&buf) {
                     Ok(()) => {}
                     Err(e) => {
                         eprintln!("FIFO WRITE FAILED (seek4): {}", e);
@@ -940,7 +1000,7 @@ fn handle_read_transfer(
                 }
             }
         } else {
-            match di.write_fifo(&buf) {
+            match write(&buf) {
                 Ok(()) => {}
                 Err(e) => {
                     eprintln!("FIFO WRITE FAILED (seek5): {}", e);
@@ -955,7 +1015,7 @@ fn handle_read_transfer(
         if state.verbose {
             eprintln!("WriteDIFifo:Len={:08X}", chunk);
         }
-        match di.write_fifo(&buf) {
+        match write(&buf) {
             Ok(()) => {}
             Err(e) => {
                 eprintln!(
@@ -969,8 +1029,7 @@ fn handle_read_transfer(
         }
     }
 
-    state.read_addr += chunk as u64;
-    state.read_remaining -= chunk;
+    state.advance_read(chunk);
 
     // prefetch next chunk while FPGA processes current one
     if state.read_remaining > 0 {
@@ -1048,6 +1107,8 @@ fn handle_error_response(state: &mut EmuState, di: &DiDevice) {
         return;
     }
     if state.error_code != 0 {
+        state.metrics.errors += 1;
+        state.metrics.last_error = Some(state.error_code);
         let _ = di.set_control_ex(0, DI_CTRL_DEINTCB);
         let _ = di.set_control_ex(0, DI_CTRL_BUSY);
         if state.verbose {
@@ -1076,6 +1137,7 @@ fn handle_error_response(state: &mut EmuState, di: &DiDevice) {
 
 fn handle_reset(state: &mut EmuState, di: &DiDevice) {
     eprintln!("  RESET: Starting reset sequence...");
+    state.metrics.resets += 1;
     state.wii_boot.reset();
     match state.drive_state {
         DriveState::Ready | DriveState::MotorStop | DriveState::NoDiscId => {
@@ -1326,6 +1388,7 @@ fn emulator_thread(
             if verbose {
                 eprintln!("  -> new command (ack_command)");
             }
+            s.record_command(cmd[0]);
             let _ = di.ack_command();
             s.cmd_buf = cmd;
             s.wii_boot.observe(&cmd);
@@ -1358,6 +1421,7 @@ fn emulator_thread(
         drop(s);
     }
 
+    running.store(false, Ordering::SeqCst);
     if verbose {
         eprintln!("Emulator stopped");
     }
@@ -1366,6 +1430,10 @@ fn emulator_thread(
 impl Odem {
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.state.lock().unwrap().metrics
     }
 
     pub fn wii_rebooted(&self) -> bool {
@@ -1398,6 +1466,46 @@ impl Drop for Odem {
 #[cfg(test)]
 mod tests {
     use super::{command_pending, eject_pressed, motor_stop, pending_event, DriveState, EmuState};
+
+    #[test]
+    fn count_one_latency_per_completed_read() {
+        let mut s = EmuState::new();
+        assert_eq!(s.metrics, super::Metrics::default());
+        s.record_command(super::DI_CMD_INQUIRY);
+        let first = s.metrics.first_command_ms.unwrap();
+        s.record_command(super::DI_CMD_READ);
+        s.read_started -= std::time::Duration::from_millis(2);
+        s.read_remaining = 64;
+        s.metrics.record_write(32, Ok(32)).unwrap();
+        s.advance_read(32);
+        assert_eq!(s.metrics.bytes, 32);
+        assert_eq!(s.metrics.reads, 0);
+        assert_eq!(s.metrics.read_micros, 0);
+        assert_eq!(s.metrics.first_read_ms, None);
+
+        s.metrics.record_write(32, Ok(32)).unwrap();
+        s.advance_read(32);
+        assert_eq!(s.metrics.bytes, 64);
+        assert_eq!(s.metrics.commands, 2);
+        assert_eq!(s.metrics.last_command, Some(super::DI_CMD_READ));
+        assert_eq!(s.metrics.first_command_ms, Some(first));
+        assert!(s.metrics.first_read_ms.is_some());
+        assert_eq!(s.metrics.reads, 1);
+        assert!(s.metrics.read_micros >= 2000);
+    }
+
+    #[test]
+    fn failed_writes_keep_only_delivered_bytes() {
+        let mut metrics = super::Metrics::default();
+        metrics.record_write(28, Ok(28)).unwrap();
+        assert!(metrics
+            .record_write(4, Err(crate::NdevError::Timeout))
+            .is_err());
+        assert_eq!(metrics.bytes, 28);
+        assert!(metrics.record_write(32, Ok(12)).is_err());
+        assert_eq!(metrics.bytes, 40);
+        assert_eq!(metrics.reads, 0);
+    }
 
     #[test]
     fn wii_menu_requires_a_second_boot_after_reset() {
