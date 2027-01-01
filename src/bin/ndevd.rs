@@ -607,6 +607,14 @@ mod tests {
         let disc = nod::Disc::new_with_options(&menu.path, &options)?;
         let mut partition = disc.open_partition_kind(nod::PartitionKind::Data)?;
         let meta = partition.meta()?;
+        let app = include_bytes!("ndev_run/apploader.img");
+        assert_eq!(&meta.raw_apploader[..10], &app[..10]);
+        let banner = b"open-ndev for Linux";
+        let start = app.windows(banner.len()).position(|s| s == banner).unwrap();
+        assert_eq!(
+            &meta.raw_apploader[start..start + 84],
+            &app[start..start + 84]
+        );
         let mut dol = package::executable::elf_to_dol(include_bytes!("../../launcher/menu.elf"))?;
         package::executable::prepare_dol(&mut dol)?;
         assert!(

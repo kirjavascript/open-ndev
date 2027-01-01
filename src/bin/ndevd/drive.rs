@@ -60,6 +60,7 @@ struct Menu {
     session: u32,
     frame: u32,
     held: u32,
+    repeat_at: Option<u32>,
     selected: usize,
     first: usize,
     parked: Option<(u16, u16)>,
@@ -69,6 +70,28 @@ struct Menu {
     tick: u16,
 }
 impl Menu {
+    fn pressed(&mut self, buttons: u32, ticks: u32, browsing: bool) -> u32 {
+        const MOVEMENT: u32 = 0x0f | 0x60;
+        const TICKS_PER_MS: u32 = 60_750;
+        let pressed = buttons & !self.held;
+        let movement = buttons & MOVEMENT;
+        let changed = movement != (self.held & MOVEMENT);
+        self.held = buttons;
+        if !browsing || movement == 0 {
+            self.repeat_at = None;
+        } else if changed {
+            self.repeat_at = Some(ticks.wrapping_add(400 * TICKS_PER_MS));
+        } else if pressed == 0
+            && self
+                .repeat_at
+                .is_some_and(|at| ticks.wrapping_sub(at) as i32 >= 0)
+        {
+            self.repeat_at = Some(ticks.wrapping_add(100 * TICKS_PER_MS));
+            return movement;
+        }
+        pressed
+    }
+
     fn footer(&mut self, s: &str) {
         self.footer = Some(s.into());
         self.dirty = true;
@@ -125,6 +148,7 @@ impl Menu {
             ctl.milestone("menu connected", control::now());
             ctl.finish("launcher", None);
             self.held = input.buttons;
+            self.repeat_at = None;
             return Ok(None);
         }
         if input.displayed != self.frame {
@@ -135,8 +159,8 @@ impl Menu {
             ctl.publish();
             self.dirty = true;
         }
-        let pressed = input.buttons & !self.held;
-        self.held = input.buttons;
+        let browsing = ctl.status.state == "launcher" && !lib.entries.is_empty();
+        let pressed = self.pressed(input.buttons, input.ticks, browsing);
         if ctl.status.state == "awaiting_confirmation" {
             return Ok(if pressed & 0x200 != 0 {
                 Some(Action::Cancel)
@@ -146,7 +170,7 @@ impl Menu {
                 None
             });
         }
-        if ctl.status.state != "launcher" || lib.entries.is_empty() {
+        if !browsing {
             return Ok(None);
         }
         let count = lib.entries.len();
@@ -576,8 +600,26 @@ impl Device<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::MenuReturn;
+    use super::{Menu, MenuReturn};
     use std::time::Duration;
+
+    #[test]
+    fn movement_repeats_across_tick_wrap_but_actions_do_not() {
+        let mut menu = Menu::default();
+        let at = |ms: u32| (u32::MAX - 100).wrapping_add(ms * 60_750);
+        assert_eq!(menu.pressed(4, at(0), true), 4);
+        assert_eq!(menu.pressed(4, at(399), true), 0);
+        assert_eq!(menu.pressed(4, at(400), true), 4);
+        assert_eq!(menu.pressed(4, at(499), true), 0);
+        assert_eq!(menu.pressed(4, at(500), true), 4);
+        assert_eq!(menu.pressed(8, at(510), true), 8);
+        assert_eq!(menu.pressed(8, at(600), true), 0);
+        assert_eq!(menu.pressed(0, at(610), true), 0);
+        assert_eq!(menu.pressed(0x120, at(620), true), 0x120);
+        assert_eq!(menu.pressed(0x120, at(1020), true), 0x20);
+        assert_eq!(menu.pressed(0x220, at(1120), false), 0x200);
+        assert_eq!(menu.pressed(0x220, at(1600), true), 0);
+    }
 
     #[test]
     fn menu_return_waits_for_reads_but_bounds_retries() {
