@@ -30,8 +30,15 @@ impl Image {
     }
 
     fn new_in(parent: &Path) -> io::Result<Self> {
-        let dir = parent.join(format!(".ndev-run-{}", process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let mut slot = 0;
+        let dir = loop {
+            let dir = parent.join(format!(".ndev-run-{}-{slot}", process::id()));
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => slot += 1,
+                Err(e) => return Err(e),
+            }
+        };
         Ok(Self {
             path: dir.join("boot.iso"),
             dir,
@@ -464,6 +471,19 @@ mod tests {
         assert!(convert(&input, &stop).is_err());
         assert_eq!(fs::read(&output)?, b"original");
         fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn launcher_and_game_images_coexist() -> io::Result<()> {
+        let menu = Image::new()?;
+        fs::write(&menu.path, b"menu")?;
+        let game = Image::new()?;
+        fs::write(&game.path, b"game")?;
+        let dir = game.dir().to_owned();
+        drop(game);
+        assert!(!dir.exists());
+        assert_eq!(fs::read(&menu.path)?, b"menu");
+        Ok(())
     }
 
     #[test]
