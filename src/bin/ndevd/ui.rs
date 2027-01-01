@@ -1,6 +1,8 @@
 use super::library::Entry;
 
-const PAGE: usize = 6;
+pub const ROWS: usize = 10;
+const TOP: u16 = 84;
+const HEIGHT: u16 = 30;
 const fn color(y: u8, cb: u8, cr: u8) -> u32 {
     u32::from_be_bytes([y, cb, y, cr])
 }
@@ -10,14 +12,6 @@ const AQUA: u32 = color(154, 169, 46);
 const SLATE: u32 = color(99, 146, 111);
 const LINE: u32 = color(196, 136, 120);
 const SKY: u32 = color(222, 133, 121);
-const PALETTE: [u32; 6] = [
-    color(117, 158, 96),
-    color(125, 154, 157),
-    color(142, 101, 173),
-    color(130, 112, 76),
-    color(112, 166, 144),
-    color(105, 169, 102),
-];
 const FONT: [[u8; 5]; 39] = [
     [126, 9, 9, 9, 126],
     [127, 73, 73, 73, 54],
@@ -60,46 +54,31 @@ const FONT: [[u8; 5]; 39] = [
     [0, 0, 96, 0, 0],
 ];
 
-fn tile_origin(i: usize) -> (u16, u16) {
-    (36 + 194 * (i % 3) as u16, 86 + 152 * (i / 3) as u16)
+pub fn scroll(first: usize, selected: usize, count: usize) -> usize {
+    first.min(selected).min(count.saturating_sub(ROWS)).max((selected + 1).saturating_sub(ROWS))
 }
 
-pub fn hit(selected: usize, count: usize, (x, y): (u16, u16)) -> Option<usize> {
-    let start = selected / PAGE * PAGE;
-    (start..count.min(start + PAGE)).find(|i| {
-        let (left, top) = tile_origin(i % PAGE);
-        (left..left + 180).contains(&x) && (top..top + 136).contains(&y)
-    })
+pub fn hit(first: usize, count: usize, (x, y): (u16, u16)) -> Option<usize> {
+    let row = usize::from(y.checked_sub(TOP)? / HEIGHT);
+    let index = first + row;
+    ((36..592).contains(&x) && row < ROWS && index < count).then_some(index)
 }
 
-pub fn turn_page(at: usize, count: usize, pressed: u32) -> Option<usize> {
-    let pages = count.div_ceil(PAGE);
-    if pages < 2 {
-        return None;
+pub fn jump(at: usize, count: usize, pressed: u32) -> Option<usize> {
+    if count <= ROWS {return None;}
+    match pressed & 0x60 {
+        0x40 => Some(if at == 0 {count - 1} else {at.saturating_sub(ROWS)}),
+        0x20 => Some(if at + 1 == count {0} else {(at + ROWS).min(count - 1)}),
+        _ => None,
     }
-    let page = at / PAGE;
-    let next = match pressed & 0x60 {
-        0x40 => (page + pages - 1) % pages,
-        0x20 => (page + 1) % pages,
-        _ => return None,
-    };
-    Some((next * PAGE + at % PAGE).min(count - 1))
 }
 
-pub fn navigate(mut at: usize, count: usize, pressed: u32) -> usize {
-    if pressed & 1 != 0 {
-        at = (at + count - 1) % count;
+pub fn navigate(at: usize, count: usize, pressed: u32) -> usize {
+    match (pressed & 9 != 0, pressed & 6 != 0) {
+        (true, false) => (at + count - 1) % count,
+        (false, true) => (at + 1) % count,
+        _ => at,
     }
-    if pressed & 2 != 0 {
-        at = (at + 1) % count;
-    }
-    if pressed & 8 != 0 && at >= 3 {
-        at -= 3;
-    }
-    if pressed & 4 != 0 && at + 3 < count {
-        at += 3;
-    }
-    at
 }
 
 struct Frame(Vec<u8>);
@@ -179,6 +158,7 @@ impl Frame {
                 b'0'..=b'9' => FONT[(c - b'0') as usize + 26],
                 b'-' => FONT[36],
                 b'/' => FONT[37],
+                b'+' => [8, 8, 62, 8, 8],
                 b'%' => [35, 19, 8, 100, 98],
                 b' ' => [0; 5],
                 _ => FONT[38],
@@ -188,11 +168,11 @@ impl Frame {
         }
         self.0.resize(self.0.len().next_multiple_of(4), 0);
     }
-    fn tile(&mut self, x: u16, y: u16, item: &Entry, selected: bool, missing: Option<u8>) {
-        let title: String = item
+    fn row(&mut self, y: u16, item: &Entry, selected: bool, missing: Option<u8>) {
+        let mut title: String = item
             .label
             .chars()
-            .take(39)
+            .take(35)
             .map(|c| {
                 if c.is_ascii_graphic() {
                     c.to_ascii_uppercase()
@@ -201,62 +181,25 @@ impl Frame {
                 }
             })
             .collect();
-        let hue = title
-            .bytes()
-            .fold(0u32, |v, b| v.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let accent = if missing.is_some() {
-            color(100, 90, 192)
-        } else if item.kind == "HBC" {
-            color(98, 185, 77)
-        } else {
-            PALETTE[hue as usize % 6]
+        if title.len() > 34 {
+            title.replace_range(31.., "...");
+        }
+        let (label, accent) = match (missing,item.kind) {
+            (Some(slot),_) => (format!("IOS{slot}"),color(100,90,192)),
+            (_,"WII") => (item.kind.into(),color(104,163,75)),
+            (_,"GC") => (item.kind.into(),color(95,171,147)),
+            (_,"HBC") => (item.kind.into(),color(98,185,77)),
+            _ => (item.kind.into(),color(109,107,82)),
         };
-        self.rect(x, y + 4, 180, 136, 18, LINE);
-        self.rect(x, y, 180, 136, 18, if selected { AQUA } else { WHITE });
-        self.rect(x + 4, y + 4, 172, 128, 14, WHITE);
-        self.rect(x + 10, y + 10, 160, 66, 10, accent);
-        if let Some(slot) = missing {
-            self.text(x + 22, y + 36, &format!("IOS{slot}"), WHITE);
-        } else {
-            self.text(x + 22, y + 36, item.kind, WHITE);
+        if selected {
+            self.rect(36,y,556,HEIGHT,6,INK);
+            self.rect(36,y+2,6,HEIGHT-4,2,AQUA);
+            self.command(0x30000,52,y+8,16,14,AQUA);
+            self.0.extend_from_slice(&[127,62,62,28,28,8,0,0]);
         }
-        match item.kind {
-            "HBC" => {
-                for i in 0..3 {
-                    let (r, dx, dy) = (12 - i * 2, x + 108 + i * 16, y + 38 - i * 10);
-                    self.rect(dx, dy, 2 * r, 2 * r, r, WHITE);
-                    self.rect(dx + 2, dy + 2, 2 * r - 4, 2 * r - 4, r - 2, accent);
-                }
-            }
-            "GC" | "WII" | "DISC" => {
-                self.rect(x + 106, y + 19, 48, 48, 24, WHITE);
-                self.rect(x + 122, y + 35, 16, 16, 8, accent);
-                self.rect(x + 126, y + 39, 8, 8, 4, WHITE);
-            }
-            _ => {
-                for i in 0..14 {
-                    self.rect(x + 126 + 2 * i, y + 27 + i, 2, 30 - 2 * i, 0, WHITE);
-                }
-            }
-        }
-        let mut rest = title.as_str();
-        let mut lines = Vec::new();
-        while !rest.is_empty() && lines.len() < 3 {
-            let mut n = rest.len().min(13);
-            if rest.len() > 13 && lines.len() < 2 && rest.as_bytes()[13] != b' ' {
-                n = rest[..13].rfind(' ').filter(|&i| i > 0).unwrap_or(n);
-            }
-            lines.push(&rest[..n]);
-            rest = rest[n..].trim_start();
-        }
-        for (i, line) in lines.iter().enumerate() {
-            self.text(
-                x + 90 - 6 * line.len() as u16,
-                y + 104 - 8 * lines.len() as u16 + 16 * i as u16,
-                line,
-                INK,
-            );
-        }
+        self.text(76,y+8,&title,if selected {WHITE}else{INK});
+        self.rect(486,y+4,96,22,6,accent);
+        self.text(534 - label.len() as u16 * 6,y+8,&label,WHITE);
     }
 }
 
@@ -290,6 +233,7 @@ pub fn progress(stage: ndev::image::Progress, tick: u16) -> Vec<u8> {
 pub fn draw(
     entries: &[Entry],
     selected: usize,
+    first: usize,
     status: Option<&str>,
     battery: Option<(u8, u8)>,
     installed: Option<&[u8; 32]>,
@@ -314,28 +258,21 @@ pub fn draw(
             ui.rect(412 + 10 * u16::from(i), 40, 8, 12, 0, fill);
         }
     }
-    let page = selected / PAGE;
-    for (right, value) in [
-        (526, if entries.is_empty() { 0 } else { page + 1 }),
-        (596, entries.len().div_ceil(PAGE)),
-    ] {
-        let s = value.to_string();
-        ui.text(right - 12 * s.len() as u16, 39, &s, SLATE);
+    let count = entries.len();
+    let counter = format!("{} / {}", if count == 0 {0} else {selected + 1}, count);
+    ui.text(604 - 12 * counter.len() as u16,39,&counter,SLATE);
+    let height = HEIGHT * ROWS as u16;
+    ui.rect(32,TOP-4,564,height+8,10,WHITE);
+    for (i,item) in entries.iter().skip(first).take(ROWS).enumerate() {
+        let y = TOP + HEIGHT * i as u16;
+        if i%2==1 {ui.rect(36,y,556,HEIGHT,4,color(226,133,124));}
+        ui.row(y,item,first+i==selected,super::verify::missing(item.ios,installed));
     }
-    ui.text(536, 39, "/", SLATE);
-    for i in 0..PAGE {
-        let (x, y) = tile_origin(i);
-        if let Some(item) = entries.get(page * PAGE + i) {
-            ui.tile(
-                x,
-                y,
-                item,
-                i == selected % PAGE,
-                super::verify::missing(item.ios, installed),
-            );
-        } else {
-            ui.rect(x, y, 180, 136, 18, LINE);
-        }
+    if count>ROWS {
+        let thumb = ((height as usize * ROWS / count) as u16).max(12);
+        let offset = ((height-thumb) as usize * first / (count-ROWS)) as u16;
+        ui.rect(602,TOP,6,height,2,LINE);
+        ui.rect(602,TOP+offset,6,thumb,2,AQUA);
     }
     ui.rect(0, 400, 640, 80, 0, WHITE);
     ui.rect(0, 398, 640, 2, 0, AQUA);
@@ -353,6 +290,10 @@ pub fn draw(
     } else {
         ui.text(44, 426, "D-PAD", INK);
         ui.text(116, 426, "BROWSE", SLATE);
+        if count>ROWS {
+            ui.text(230,426,"-/+  L/R",INK);
+            ui.text(338,426,"JUMP 10",SLATE);
+        }
         ui.rect(464, 416, 34, 34, 16, AQUA);
         ui.text(476, 426, "A", WHITE);
         ui.text(510, 426, "LAUNCH", INK);

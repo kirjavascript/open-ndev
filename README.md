@@ -37,6 +37,8 @@ Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCri
 
 ### ndevd
 
+A daemon that serves a native launcher and games from a host machine.
+
 Connect all three NDEV USB cables and run:
 
     target/release/ndevd -f firmware ~/Downloads/ndev
