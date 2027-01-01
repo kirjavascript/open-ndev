@@ -10,3 +10,4 @@ lib=${DEVKITPRO:?Set DEVKITPRO}/libogc
     -Wl,--gc-sections,--wrap=CONF_SaveChanges,--section-start,.init=0x80004000 \
     -Wl,-z,max-page-size=32 -s -o "$out/menu.elf"
 cp "$out/menu.elf" "$src/menu.elf"
+cargo run --locked --manifest-path "$src/../Cargo.toml" --release --example package-menu

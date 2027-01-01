@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const MENU: &[u8] = include_bytes!("../../launcher/menu.elf");
+const MENU: &[u8] = include_bytes!("../../launcher/menu.bin");
 const REPORT: u32 = u32::from_be_bytes(*b"NDV2");
 const FRAME: u32 = u32::from_be_bytes(*b"HOS2");
 const MAX_FRAME: usize = 6144;
@@ -174,6 +174,16 @@ fn bridge_order(versions: [u16; 2]) -> io::Result<(usize, usize)> {
     }
 }
 
+fn launcher_image() -> io::Result<image::Image> {
+    use std::io::Write;
+
+    let menu = image::Image::new()?;
+    let mut file = std::fs::File::create_new(&menu.path)?;
+    file.write_all(MENU)?;
+    file.set_len(package::DISC_SIZE)?;
+    Ok(menu)
+}
+
 fn main() -> ndev::Result<()> {
     let mut args = env::args_os().skip(1);
     let mut dir = None;
@@ -245,7 +255,7 @@ fn main() -> ndev::Result<()> {
     let stop = image::stop_flag()?;
     let back = std::sync::Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR1, back.clone())?;
-    let menu = package::package(package::executable::elf_to_dol(MENU)?, "menu", false, &stop)?;
+    let menu = launcher_image()?;
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -566,8 +576,23 @@ mod tests {
     }
 
     #[test]
-    fn bundled_menu_is_a_loadable_dol() {
-        let mut dol = package::executable::elf_to_dol(MENU).unwrap();
-        package::executable::prepare_dol(&mut dol).unwrap();
+    fn bundled_disc_contains_the_current_launcher() -> Result<(), Box<dyn std::error::Error>> {
+        let menu = launcher_image()?;
+        let file = std::fs::File::open(&menu.path)?;
+        assert_eq!(file.metadata()?.len(), package::DISC_SIZE);
+        assert_eq!(verify::ios(&file, 0)?, 33);
+        let options = nod::OpenOptions {
+            validate_hashes: true,
+            ..Default::default()
+        };
+        let disc = nod::Disc::new_with_options(&menu.path, &options)?;
+        let mut partition = disc.open_partition_kind(nod::PartitionKind::Data)?;
+        let meta = partition.meta()?;
+        let mut dol = package::executable::elf_to_dol(include_bytes!("../../launcher/menu.elf"))?;
+        package::executable::prepare_dol(&mut dol)?;
+        assert!(
+            dol.starts_with(&meta.raw_dol) && dol[meta.raw_dol.len()..].iter().all(|&b| b == 0)
+        );
+        Ok(())
     }
 }

@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 const PART: usize = 0x50000;
 const DATA: usize = PART + 0x8000;
 const GROUP: usize = 64 * 0x7c00;
-const DISC_SIZE: u64 = 4_699_979_776;
+pub(super) const DISC_SIZE: u64 = 4_699_979_776;
 
 fn apploader() -> io::Result<Vec<u8>> {
     let path = env::var_os("NDEV_APPLOADER")

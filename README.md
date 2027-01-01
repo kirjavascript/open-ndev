@@ -29,7 +29,9 @@ sudo pacman -S libusb
 
 Binaries are placed in `target/release/`.
 
-Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCrinkle/rvthtool/tree/v2.0.1) on `PATH` to run the launcher, convert retail Wii images or run Wii DOL/ELF files. It is not required to build the tools, run GameCube software or serve existing NDEV images.
+The launcher disc is built into `ndevd`. You don't need `rvthtool` to build the tools, boot or return to the launcher, run GameCube software or serve existing NDEV images.
+
+Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCrinkle/rvthtool/tree/v2.0.1) on `PATH` to convert retail Wii images, verify Wii discs or run Wii DOL/ELF files.
 
 ## Tools
 
@@ -48,6 +50,8 @@ You can start the host or the NDEV first. Leave `ndevd` running. It watches the 
 - **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](dashboard.md).
 
 Use `--attach` only when restarting the daemon with the menu already visible.
+
+If you change the Wii client, run `sh launcher/build.sh` with devkitPro's Wii toolchain and `rvthtool` installed, then rebuild `ndevd`. This updates `launcher/menu.elf` and the embedded disc data in `launcher/menu.bin`. To regenerate just the disc from the existing ELF, run `cargo run --release --example package-menu`.
 
 ### ndev-info
 

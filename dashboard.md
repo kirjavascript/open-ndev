@@ -5,6 +5,8 @@ Run from the crate root. One daemon owns USB. The HTTP server is optional, uses 
     cargo build --release
     target/release/ndevd --http 127.0.0.1:8080 -f firmware ~/Downloads/ndev
 
+The launcher and dashboard work without `rvthtool`. Install it for retail Wii image conversion, Wii disc verification and Wii DOL/ELF uploads.
+
 Open http://127.0.0.1:8080. Direct loopback access requires no login. Host and browser Origin checks still apply. Other local processes can also control the kit. Only upload trusted programs. Never forward the unauthenticated listener to a network.
 
 Use --attach only when the existing menu is idle. Stop the previous daemon first. If the kit loses power, the dashboard stays available. The launcher reconnects automatically when all three USB devices return. Reconnect retries immediately. A failed connection does not replay the previous launch. The daemon does not recover a live title after a USB disconnect.
