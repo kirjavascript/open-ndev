@@ -1209,6 +1209,7 @@ pub fn create_with_insertion(
     {
         let mut s = state.lock().unwrap();
         s.verbose = verbose;
+        s.seek_emulation = matches!(insertion, Insertion::Game);
     }
 
     let running_clone = running.clone();

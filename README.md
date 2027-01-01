@@ -1,12 +1,18 @@
 # open-ndev
 
-A native Wii launcher and Linux tools for Nintendo NDEV. Browse and play Wii and GameCube games, run homebrew and deploy builds from a browser. The host uses `libusb` over the NDEV's three USB connections. No custom kernel driver is required.
+A native Wii launcher and Linux tools for Nintendo NDEV.
+
+Browse and play Wii and GameCube games/homebrew. 
+
+Also provides a standalone ODEM, and running DOL or ELF files.
 
 ## Building
 
 ```bash
 cargo build --release
 ```
+
+The host uses `libusb` over the NDEV's three USB connections. No custom kernel driver is required.
 
 Requires `libusb-1.0` development headers:
 

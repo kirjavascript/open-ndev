@@ -167,17 +167,13 @@ int main(void) {
     unsigned front = 0;
     uint32_t points[2] = {0, 0};
     int dirty[2] = {0, 1};
+    int controllers_ready = 0;
     box(0, 0, 640, 480, 0xde85de79);
     VIDEO_Configure(&TVNtsc480IntDf);
     memcpy(buffers[front], screen, sizeof(screen));
     DCStoreRange(buffers[front], sizeof(screen));
     VIDEO_SetBlack(false);
     present(buffers[front]);
-    PAD_Init();
-    if (WPAD_Init() == WPAD_ERR_NONE) {
-        WPAD_SetVRes(WPAD_CHAN_ALL, 640, 480);
-        WPAD_SetDataFormat(WPAD_CHAN_ALL, WPAD_FMT_BTNS_ACC_IR);
-    }
     if (select_exi(0xb4000000)) {
         exi[4] = 0xd8000000;
         transfer(5);
@@ -189,7 +185,8 @@ int main(void) {
     for (;;) {
         report[0] = 0x4e445632; // NDV2
         report[1] = session;
-        report[2] = pad(&report[5], &report[6]);
+        report[5] = report[6] = 0;
+        report[2] = controllers_ready ? pad(&report[5], &report[6]) : 0;
         report[3] = displayed;
         report[4] = ticks();
         if (have_ios) report[6] |= 0x80000000u;
@@ -222,6 +219,14 @@ int main(void) {
         dirty[back] = 0;
         present(buffer);
         front = back;
+        if (!controllers_ready) {
+            PAD_Init();
+            if (WPAD_Init() == WPAD_ERR_NONE) {
+                WPAD_SetVRes(WPAD_CHAN_ALL, 640, 480);
+                WPAD_SetDataFormat(WPAD_CHAN_ALL, WPAD_FMT_BTNS_ACC_IR);
+            }
+            controllers_ready = 1;
+        }
         if (changed)
             displayed = reply[2];
     }

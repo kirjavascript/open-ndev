@@ -59,12 +59,34 @@ fn load_firmware_file(dir: &Path, name: &str) -> Result<Vec<u8>> {
     })
 }
 
-fn load_fx2(mut dev: usb::UsbDevice, data: &[u8]) -> Result<usb::UsbDevice> {
+fn fast_fpga_clock(data: &mut [u8]) {
+    use sha1::{Digest, Sha1};
+
+    // The relative jump returns to the byte counter in these two FX2 builds only.
+    let offset = match format!("{:x}", Sha1::digest(&*data)).as_str() {
+        "885f9b9ca4b11cc3c778886bc690af4a87475841" => 0x10f4, // DI
+        "1a46e8e12d6d9c7347bd40d750c18f40d6c3c039" => 0x12fb, // MrEXI
+        _ => return,
+    };
+    // AUTODAT1 advances on read. Shift two bits per iteration from A, LSB first.
+    let code = &mut data[offset..offset + 32];
+    code.fill(0);
+    code[..20].copy_from_slice(&[
+        0x7d, 0x04, // MOV R5,#4
+        0x13, 0x92, 0xa5, 0xc2, 0xa4, 0xd2, 0xa4, // RRC A; MOV DATA,C; CLR CLK; SETB CLK
+        0x13, 0x92, 0xa5, 0xc2, 0xa4, 0xd2, 0xa4, // RRC A; MOV DATA,C; CLR CLK; SETB CLK
+        0xdd, 0xf0, // DJNZ R5,-16
+        0x80, 0xd1, // SJMP -47
+    ]);
+}
+
+fn load_fx2(mut dev: usb::UsbDevice, mut data: Vec<u8>) -> Result<usb::UsbDevice> {
+    fast_fpga_clock(&mut data);
     let (vid, pid, bus) = (dev.vid, dev.pid, dev.bus_number);
     let port = dev.port_path.clone();
     let revision = dev.bcd_device >> 8;
     // EXI2 can disconnect before acknowledging the final CPU reset release.
-    match dev.download_fx2_firmware(data) {
+    match dev.download_fx2_firmware(&data) {
         Ok(()) | Err(NdevError::Usb(rusb::Error::NoDevice)) => {}
         Err(e) => return Err(e),
     }
@@ -110,7 +132,7 @@ pub fn ensure_di_ready(
         }
 
         let fx2_data = load_firmware_file(&fw_dir, DI_FX2_FIRMWARE)?;
-        dev = load_fx2(dev, &fx2_data)?;
+        dev = load_fx2(dev, fx2_data)?;
         if verbose {
             eprintln!("Device re-enumerated (bcdDevice=0x{:04X})", dev.bcd_device);
         }
@@ -171,7 +193,7 @@ pub fn init_exi(
         }
 
         let fx2_data = load_firmware_file(fw_dir, fx2_name)?;
-        dev = load_fx2(dev, &fx2_data)?;
+        dev = load_fx2(dev, fx2_data)?;
         if verbose {
             eprintln!("EXI device re-enumerated (bcdDevice=0x{:04X})", dev.bcd_device);
         }
@@ -240,4 +262,39 @@ pub fn ensure_all_exi_ready(
     }
 
     Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha1::{Digest, Sha1};
+
+    #[test]
+    fn matches_tested_fx2_images() {
+        for (stock, expected) in [
+            (
+                include_bytes!("../firmware/DITOUSB_fx2.bin").as_slice(),
+                "88847ee0ca84287005eb09065d2373004daa2604",
+            ),
+            (
+                include_bytes!("../firmware/MREXI_fx2.bin").as_slice(),
+                "89d3bf0dac60d2e216c96030f207237558f8ff47",
+            ),
+        ] {
+            let mut data = stock.to_vec();
+            fast_fpga_clock(&mut data);
+            assert_eq!(format!("{:x}", Sha1::digest(&data)), expected);
+        }
+    }
+
+    #[test]
+    fn leaves_exi2_and_custom_firmware_alone() {
+        let mut custom = *include_bytes!("../firmware/DITOUSB_fx2.bin");
+        custom[0] ^= 1;
+        for original in [&custom, include_bytes!("../firmware/EXITOUSB_fx2.bin")] {
+            let mut data = *original;
+            fast_fpga_clock(&mut data);
+            assert_eq!(&data, original);
+        }
+    }
 }
