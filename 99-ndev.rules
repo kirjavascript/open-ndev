@@ -1,0 +1,21 @@
+# NDEV USB device access rules
+# Nintendo NDEV development hardware (Cypress EZ-USB FX2 based)
+#
+# Install: copy to /etc/udev/rules.d/99-ndev.rules
+# Then run: sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# Without this file the device is only accessible as root because
+# libusb/usbfs defaults to root-only access. The Windows driver had
+# the same restriction at the kernel level (GENERIC_READ|WRITE access
+# controlled by the driver's security descriptor); this is the Linux
+# equivalent.
+
+# NDEV EXI interface (PID 0x0301) - pre-firmware and post-firmware
+SUBSYSTEM=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="0301", \
+    MODE="0666", GROUP="plugdev", TAG+="uaccess", \
+    SYMLINK+="ndev-exi"
+
+# NDEV DI interface (PID 0x0302) - pre-firmware and post-firmware
+SUBSYSTEM=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="0302", \
+    MODE="0666", GROUP="plugdev", TAG+="uaccess", \
+    SYMLINK+="ndev-di"
