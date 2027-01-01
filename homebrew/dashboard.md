@@ -7,7 +7,7 @@ Run from the crate root. One daemon owns USB. The HTTP server is optional, uses 
 
 Open http://127.0.0.1:8080. Direct loopback access requires no login. Host and browser Origin checks still apply. Other local processes can also control the kit. Only upload trusted programs. Never forward the unauthenticated listener to a network.
 
-Use --attach only when the existing menu is idle. Stop the previous daemon first. If the kit loses power, the dashboard stays available. Power cycle the kit, click Reconnect once the USB devices are visible, and wait for the menu handshake. A failed connection does not replay the previous launch. The daemon does not recover a live title after a USB disconnect.
+Use --attach only when the existing menu is idle. Stop the previous daemon first. If the kit loses power, the dashboard stays available. The launcher reconnects automatically when all three USB devices return. Reconnect retries immediately. A failed connection does not replay the previous launch. The daemon does not recover a live title after a USB disconnect.
 
 ## Edit, build, run
 
@@ -50,7 +50,7 @@ All paths below are relative to /api/v1. Only proxy mode requires Authorization:
 | GET | jobs/{id} | Latest phase, progress, warning, error, done, run_id. Last 64 jobs |
 | POST | jobs/{id}/confirm or jobs/{id}/cancel | Resolve a warning or cancel preparation |
 | POST | launcher | Cancel preparation and return to the launcher. No reset if already there |
-| POST | reconnect | Reopen devices when disconnected |
+| POST | reconnect | Retry immediately instead of waiting for the next automatic attempt |
 | GET | metrics | Rolling 480 DI samples, tagged by run_id |
 | GET | logs | Last 2,000 entries; filter by source, level, run_id, q, limit |
 | GET | events | SSE JSON {type,data}. Send Last-Event-ID to resume. Refresh snapshots on snapshot or gap |

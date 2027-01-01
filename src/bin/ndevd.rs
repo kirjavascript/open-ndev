@@ -1,3 +1,5 @@
+#[path = "ndevd/connection.rs"]
+mod connection;
 #[path = "ndevd/control.rs"]
 mod control;
 #[path = "ndevd/drive.rs"]
@@ -251,48 +253,81 @@ fn main() -> ndev::Result<()> {
     }
     let mut ctl = control::Control::new(http, origin, stop.clone(), verbose)?;
     ctl.library(&library, None, true);
-    loop {
+    ndev::usb::init()?;
+    let mut retry = connection::Retry::default();
+    let mut cold_boot = false;
+    let mut selected = 0;
+    ctl.finish("disconnected", None);
+    eprintln!("Waiting for NDEV USB connections...");
+    while !stop.load(Ordering::Relaxed) {
+        if library.poll(&mut selected) {
+            ctl.library(&library, None, true);
+        }
+        let manual = matches!(ctl.poll(&library), Some(control::Action::Reconnect));
+        let kit = match connection::Kit::detect() {
+            Ok(kit) => kit,
+            Err(e) => {
+                let message = e.to_string();
+                if manual || ctl.status.last_error.is_none() {
+                    eprintln!("USB discovery failed: {message}");
+                    ctl.finish("disconnected", Some(message));
+                }
+                sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+        if !retry.ready(kit, Instant::now()) && !manual {
+            sleep(Duration::from_millis(250));
+            continue;
+        }
+        let Some(kit) = kit else {
+            ctl.finish(
+                "disconnected",
+                Some("Waiting for all three NDEV USB connections".into()),
+            );
+            continue;
+        };
+        if !manual {
+            ctl.begin("starting");
+        }
+        eprintln!("Connecting to NDEV...");
         ctl.log("daemon", "info", "Connecting to NDEV");
-        ctl.publish();
+        if kit.cold {
+            cold_boot = true;
+        }
         let device = Session {
+            cold_boot: &mut cold_boot,
             fw: fw.as_deref(),
-            attach,
+            attach: attach && kit.ready,
             verbose,
             stop: &stop,
             back: &back,
             menu: &menu,
         };
-        match device.run(&mut ctl, &mut library) {
-            Ok(()) => break,
-            Err(e) if !ctl.enabled() => return Err(e),
-            Err(e) => {
-                eprintln!("NDEV disconnected: {e}");
-                ctl.clear_run();
-                ctl.status.hardware.bridges.clear();
-                ctl.finish("disconnected", Some(e.to_string()));
-                ctl.reject_queued();
-            }
-        }
-        let mut selected = 0;
-        while !stop.load(Ordering::Relaxed) {
-            if library.poll(&mut selected) {
-                ctl.library(&library, None, true);
-            }
-            if let Some(control::Action::Reconnect) = ctl.poll(&library) {
-                break;
-            }
-            sleep(Duration::from_millis(50));
-        }
+        let Err(e) = device.run(&mut ctl, &mut library) else {
+            break;
+        };
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        attach = false;
+        let connected = ctl.status.hardware.menu_connected || ctl.status.run_id.is_some();
+        if connected || !kit.ready {
+            attach = false;
+        }
+        retry.failed(connected);
+        eprintln!("NDEV disconnected: {e}. Waiting to reconnect...");
+        ctl.clear_run();
+        ctl.status.hardware = control::Hardware::default();
+        ctl.finish("disconnected", Some(e.to_string()));
+        ctl.reject_queued();
+        ctl.library(&library, None, false);
     }
     stop.store(true, Ordering::Relaxed);
     Ok(())
 }
 
 struct Session<'a> {
+    cold_boot: &'a mut bool,
     fw: Option<&'a Path>,
     attach: bool,
     verbose: bool,
@@ -303,6 +338,7 @@ struct Session<'a> {
 impl Session<'_> {
     fn run(self, ctl: &mut control::Control, library: &mut Library) -> ndev::Result<()> {
         let Self {
+            cold_boot,
             fw,
             attach,
             verbose,
@@ -310,7 +346,6 @@ impl Session<'_> {
             back,
             menu,
         } = self;
-        ndev::usb::init()?;
         let describe = |di: &ditousb::DiDevice| {
             let mut label = format!("DI {:04x}", di.usb.bcd_device);
             if let Ok(bytes) = di.read_register(0x1e, 1) {
@@ -340,13 +375,10 @@ impl Session<'_> {
                 verbose,
             )?)
         };
-        let count =
-            ndev::usb::enumerate::<fn(&str) -> bool>(ndev::NDEV_VID, ndev::NDEV_EXI_PID, None)?;
-        if count != 2 {
-            return Err(
-                io::Error::other(format!("Expected two EXI bridges, found {count}")).into(),
-            );
-        }
+        // Firmware upload changes USB addresses, so monitor only the final set.
+        let kit = connection::Kit::detect()?
+            .filter(|kit| kit.ready)
+            .ok_or(ndev::NdevError::NotFound)?;
         let bridges = [ndev::exitousb::open(0)?, ndev::exitousb::open(1)?];
         let (menu_port, reset_port) =
             bridge_order(bridges.each_ref().map(|dev| dev.usb.bcd_device))?;
@@ -362,6 +394,8 @@ impl Session<'_> {
         ]);
         ctl.publish();
         drive::Device {
+            cold_boot: std::mem::take(cold_boot),
+            kit,
             exi,
             reset,
             menu_path: &menu.path,

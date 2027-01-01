@@ -236,6 +236,7 @@ impl UsbDevice {
                         xfer = n;
                         break;
                     }
+                    Err(e @ rusb::Error::NoDevice) => return Err(e.into()),
                     Err(e) => {
                         last_error = Some(e);
                         if retry + 1 < USB_RETRY_COUNT {
@@ -278,6 +279,7 @@ impl UsbDevice {
                         xfer = n;
                         break;
                     }
+                    Err(e @ rusb::Error::NoDevice) => return Err(e.into()),
                     Err(e) => {
                         last_error = Some(e);
                         if retry + 1 < USB_RETRY_COUNT {

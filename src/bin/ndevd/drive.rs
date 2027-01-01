@@ -56,6 +56,7 @@ impl Drop for Worker {
 #[derive(Default)]
 struct Menu {
     last: Option<(u32, u32)>,
+    heartbeat: Option<Instant>,
     session: u32,
     frame: u32,
     held: u32,
@@ -86,6 +87,7 @@ impl Menu {
         if !matches!(prev,Some((s,t)) if s==input.session && t!=input.ticks) {
             return Ok(None);
         }
+        self.heartbeat = Some(Instant::now());
         if self.session != input.session {
             if self.session != 0
                 && matches!(ctl.status.state, "preparing" | "awaiting_confirmation")
@@ -211,6 +213,8 @@ impl Menu {
 }
 
 pub struct Device<'a> {
+    pub kit: connection::Kit,
+    pub cold_boot: bool,
     pub exi: &'a ExiDevice,
     pub reset: &'a ExiDevice,
     pub menu_path: &'a Path,
@@ -228,6 +232,8 @@ impl Device<'_> {
     ) -> ndev::Result<()> {
         let mut menu = Menu::default();
         let mut waiting = Instant::now();
+        let mut retry_boot = self.cold_boot;
+        let mut next_usb = Instant::now() + Duration::from_secs(1);
         let mut slots = None;
         let mut worker: Option<Worker> = None;
         let mut pending: Option<Prepared> = None;
@@ -241,20 +247,37 @@ impl Device<'_> {
         eprintln!("Serving menu. Press Ctrl+C to stop.");
         while !self.stop.load(Ordering::Relaxed) {
             let playing = ctl.status.run_id.is_some();
-            if ctl.enabled()
-                && !playing
-                && !ctl.status.hardware.menu_connected
-                && waiting.elapsed() > Duration::from_secs(30)
-            {
-                return Err(
-                    io::Error::other("No launcher heartbeat. Power cycle and reconnect.").into(),
-                );
+            if Instant::now() >= next_usb {
+                // A game can go minutes without EXI traffic. Check the USB devices, not game activity.
+                if connection::Kit::detect()? != Some(self.kit) {
+                    return Err(ndev::NdevError::NotFound);
+                }
+                next_usb = Instant::now() + Duration::from_secs(1);
+            }
+            if !playing && menu.heartbeat.unwrap_or(waiting).elapsed() > Duration::from_secs(30) {
+                return Err(io::Error::other("No launcher heartbeat").into());
             }
             sleep(Duration::from_millis(if playing { 40 } else { 8 }));
             let mut back = self.back.swap(false, Ordering::Relaxed) && playing;
             if let Some(device) = &emu {
                 if !device.is_running() {
                     return Err(io::Error::other("Disc emulator disconnected").into());
+                }
+                // A cold kit can miss disc insertion. Never reset a warm kit or a title that has started reading.
+                if retry_boot {
+                    if playing || menu.heartbeat.is_some() || device.metrics().commands != 0 {
+                        retry_boot = false;
+                    } else if waiting.elapsed() >= Duration::from_secs(15) {
+                        retry_boot = false;
+                        eprintln!("No disc commands after cold boot. Retrying launcher reset.");
+                        ctl.log(
+                            "DI",
+                            "warn",
+                            "No disc commands after cold boot. Retrying launcher reset.",
+                        );
+                        self.reset.console_reset()?;
+                        waiting = Instant::now();
+                    }
                 }
                 if playing {
                     ctl.sample(device);

@@ -1,10 +1,6 @@
 # open-ndev
 
-Linux userspace tools for the Nintendo NDEV hardware. 
-
-Supports ODEM for GameCube/Wii games, and running DOL or ELF files.
-
-Communicates directly with the NDEV DI/EXI USB devices via `libusb`, with no kernel driver required.
+A native Wii launcher and Linux tools for Nintendo NDEV. Browse and play Wii and GameCube games, run homebrew and deploy builds from a browser. The host uses `libusb` over the NDEV's three USB connections. No custom kernel driver is required.
 
 ## Building
 
@@ -27,47 +23,25 @@ sudo pacman -S libusb
 
 Binaries are placed in `target/release/`.
 
-Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCrinkle/rvthtool/tree/v2.0.1) on `PATH` to convert retail Wii images or run Wii DOL/ELF files. It is not required to build the tools, run GameCube software or serve existing NDEV images.
+Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCrinkle/rvthtool/tree/v2.0.1) on `PATH` to run the launcher, convert retail Wii images or run Wii DOL/ELF files. It is not required to build the tools, run GameCube software or serve existing NDEV images.
 
 ## Tools
 
-### ndevd (experimental)
+### ndevd
 
-Serve a native Wii launcher and a folder of games over DI and MrEXI. The Linux host handles navigation, layout, fonts and launching. The embedded Wii client reports Wii Remote and GameCube controller input and renders drawing commands. Normal builds need no PowerPC toolchain. Install `rvthtool` to package the launcher disc.
+Connect all three NDEV USB cables and run:
 
-```bash
-cargo build --release
-target/release/ndevd -f firmware ~/Downloads/ndev
-```
+    target/release/ndevd -f firmware ~/Downloads/ndev
 
-Start with a freshly powered NDEV. Press a button on a Wii Remote already paired with the console, or use a GameCube controller in port 1. Hold the Wii Remote upright. Use the D-pad to browse and A to launch. With a powered sensor bar, point at a tile and press A to launch it. D-pad input hides the pointer until you move the Remote. Use **− / +** on the Wii Remote or **L / R** on the GameCube controller to switch pages. Left and right wrap across pages. Keep the host running: it serves disc reads on demand.
+You can start the host or the NDEV first. Leave `ndevd` running. It watches the games folder and reconnects automatically after a power cycle. It returns to the launcher, not the previous game.
 
-The header shows the first connected Wii Remote and its approximate charge in four bars. The client reads installed IOS slots from the console at startup. A red IOS label means the game requests a missing slot. This checks presence, not whether an IOS is functional. If the inventory is unavailable, the launcher skips these warnings.
+- **Browse:** use a paired Wii Remote or a GameCube controller in port 1. Use the D-pad or point with a powered sensor bar. Change pages with **− / +** or **L / R**.
+- **Launch:** press **A**. A red IOS label means the game needs an IOS that isn't installed. Press **B** to cancel a warning.
+- **Return:** save first, then press **Eject** or choose **HOME → Wii Menu** in supported Wii games. From Linux, use `kill -USR1 <pid>`. **Ctrl+C** stops the daemon.
+- **Homebrew:** name GameCube executables `*.gc.dol`. Other DOLs and ELFs run in Wii mode. Use `--hbc /path/to/hbc-launch.dol` for a Homebrew Channel tile.
+- **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](homebrew/dashboard.md).
 
-**Before launch**, `ndevd` checks the disc layout and required IOS without hashing the image. A missing IOS prompts **A** to proceed or **B** to cancel. Invalid layouts stop the launch. Use **Verify** in the dashboard to check a disc without launching it. Wii verification runs `rvthtool verify`. GameCube discs have no equivalent embedded hashes, so verification checks the boot layout, executable and file bounds. DLF layouts and temporary DOL/ELF discs skip verification.
-
-**Return to the menu:** Press **Eject** on the NDEV during a game. For Wii games, try **HOME → Wii Menu**. If the NDEV starts booting the disc again after a drive reset, `ndevd` returns to the launcher instead. This detects a repeat Wii disc boot, not the button press itself. Normal motor stops and drive resets alone are ignored. To return manually from a second terminal, run the `kill -USR1 <pid>` command printed by `ndevd` when it launches the game. This remounts the menu and resets the console. Save first and wait for any writes to finish. There is no in-game controller shortcut: the menu client stops running when a game boots. Ctrl+C stops the host instead.
-
-The launcher watches one directory while the menu is open. New, renamed and removed files appear after two stable polls (about a second). The selection follows the same file when possible. The footer shows conversion progress per stage and animates while the total is unknown. Use `.gc.dol` for GameCube executables. Other `.dol` and `.elf` files use Wii mode. Add `--hbc /path/to/hbc-launch.dol` for a dedicated Homebrew Channel tile using a standalone launchable build. It does not install channels or load WADs.
-
-#### Developer console
-
-Add `--http 127.0.0.1:8080` to the usual `ndevd` command to enable the [browser dashboard and HTTP API](homebrew/dashboard.md). Open http://127.0.0.1:8080 without logging in. Use `--origin` with a private HTTPS proxy for authenticated network access. Drop a trusted Wii ELF/DOL or native GameCube DOL to run it, browse the library, inspect DI activity or return to the launcher. No HTTP listener is started by default.
-
-#### Launcher development
-
-While the menu is visible, stop the host with Ctrl+C, rebuild, then run the same command with `--attach`. This reconnects without booting another disc. Use a cold boot after changing the Wii client or wire protocol.
-
-To preview a zero-based tile selection on Linux without USB hardware:
-
-```bash
-cc -O2 launcher/preview.c -o target/preview
-target/release/ndevd --preview 0 ~/Downloads/ndev | target/preview | ffplay -f rawvideo -pixel_format yuyv422 -video_size 640x480 -
-```
-
-Only client changes need `sh launcher/build.sh`. Install devkitPro’s `wii-dev` toolchain and set `DEVKITPRO` first (tested with devkitPPC GCC 16.2.0 and [libogc](launcher/libogc-LICENSE) 3.2.1). This regenerates `launcher/menu.elf`. Rebuild `ndevd` to embed it.
-
-MrEXI shared RAM uses big-endian 32-byte headers. At offset 0 the client publishes `NDV2`, session, held buttons, displayed frame ID, tick counter and optional pointer at byte 20 (bit 31 set, X in bits 16–30 and Y in bits 0–15). Byte 24 starts a status word: bit 31 indicates a valid 32-byte IOS bitmap at offset `0x1fe0`, bits 8–15 identify the first connected Remote (1–4, zero if absent), and bits 0–7 hold its raw battery reading. At offset 32 the host publishes `HOS2`, session, frame ID, byte length and payload checksum after writing commands at offset 64. The client acknowledges each rendered frame before the host reuses the buffer. Only changed screens are sent.
+Use `--attach` only when restarting the daemon with the menu already visible.
 
 ### ndev-info
 
