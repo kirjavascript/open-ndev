@@ -54,7 +54,7 @@ impl Feed {
             status: json!({
                 "state":"disconnected", "run_id":null, "title":null, "target":null, "started_ms":null,
                 "hardware":{"ios":[],"battery":null,"bridges":[],"menu_connected":false},
-                "last_error":null, "job":null, "timeline":[], "target_metrics":{}
+                "last_error":null, "job":null, "timeline":[]
             }),
             library: json!([]),
             uploads: json!([]),

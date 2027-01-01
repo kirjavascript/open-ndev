@@ -28,7 +28,7 @@ button, select, input {
   min-width: 0; padding: 7px 11px; accent-color: var(--accent);
 }
 button, select, label:has(input[type=radio]), input[type=checkbox] { cursor: pointer }
-button, h1, h2, h3, .row, .bar, .badge, .eyebrow, .subline, .telemetry, .hardware > div, .entry, .meta {
+button, h1, h2, h3, .row, .bar, .badge, .eyebrow, .subline, .hardware > div, .entry, .meta {
   display: flex; align-items: center; gap: 8px;
 }
 button { font-weight: 600; justify-content: center; white-space: nowrap }
@@ -108,8 +108,6 @@ input[type=radio] { position: absolute; width: 1px; height: 1px; opacity: 0 }
 #drop:hover:enabled, body.drag #drop { background: var(--tint); border-color: var(--accent) }
 #browse { font-size: 13px; font-weight: 400; color: var(--muted) }
 #browse b { font-weight: 600; color: var(--accent) }
-.telemetry { font-weight: 550; font-size: 13px; cursor: pointer; width: fit-content }
-.telemetry input { margin: 0; width: 15px; height: 15px }
 #hint { font-size: 12px; color: var(--muted); margin-top: 7px }
 .catalog, .logs { display: flex; flex-direction: column; flex: 1; overflow: hidden }
 .tabs { display: flex; padding: 0 17px; gap: 20px; border-bottom: 1px solid var(--line) }
@@ -150,10 +148,9 @@ canvas { display: block; height: 54px; width: 100%; margin-top: 6px }
 #totals { display: flex; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; padding: 12px 19px; border-top: 1px solid var(--line) }
 #totals div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; text-transform: capitalize }
 #totals dd { color: var(--ink); font: 600 12px var(--mono); text-transform: none }
-#details { display: grid; grid-template-columns: 1fr 1fr; gap: 24px }
 #details ol { padding-left: 12px; list-style: none; border-left: 2px solid #addce6 }
-#details li, #metrics div { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px }
-#details span, #metrics dd { font-family: var(--mono); color: var(--accent) }
+#details li { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px }
+#details span { font-family: var(--mono); color: var(--accent) }
 .logs { grid-area: console; position: relative }
 .tools { padding-block: 12px; flex-wrap: wrap }
 .tools h2 { margin-right: auto }
@@ -223,7 +220,6 @@ dialog .logo { margin-bottom: 20px }
   figure strong { font-size: 19px }
   figcaption { gap: 4px }
   #totals { justify-content: flex-start; padding: 10px 12px }
-  #details { grid-template-columns: 1fr }
   .tools { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 9px }
   .actions { grid-area: 1 / 2 / 2 / 4; justify-content: end }
   .tools h2 { grid-column: 1 }

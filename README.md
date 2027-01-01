@@ -45,7 +45,7 @@ You can start the host or the NDEV first. Leave `ndevd` running. It watches the 
 - **Launch:** press **A**. A red IOS label means the game needs an IOS that isn't installed. Press **B** to cancel a warning.
 - **Return:** save first, then press **Eject** or choose **HOME → Wii Menu** in supported Wii games. From Linux, use `kill -USR1 <pid>`. **Ctrl+C** stops the daemon.
 - **Homebrew:** name GameCube executables `*.gc.dol`. Other DOLs and ELFs run in Wii mode. Use `--hbc /path/to/hbc-launch.dol` for a Homebrew Channel tile.
-- **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](homebrew/dashboard.md).
+- **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](dashboard.md).
 
 Use `--attach` only when restarting the daemon with the menu already visible.
 

@@ -111,7 +111,7 @@ const titles = {
 
 function renderStatus(data) {
   device = data;
-  const { state, hardware, run_id, target, timeline, target_metrics } = data;
+  const { state, hardware, run_id, target, timeline } = data;
   $('state').textContent = state.replaceAll('_', ' ');
   $('state').className = 'badge ' + (['launcher', 'serving'].includes(state) ? 'good' : state === 'disconnected' ? 'bad' : 'busy');
   $('run').textContent = run_id == null ? '' : 'Run #' + run_id;
@@ -132,13 +132,6 @@ function renderStatus(data) {
     return li;
   }));
   if (!timeline.length) $('timeline').textContent = 'No milestones yet';
-  $('metrics').replaceChildren(...Object.entries(target_metrics).map(([key, value]) => {
-    if (key === 'heartbeat_ms') { key = 'heartbeat'; value = time(value); }
-    const row = node('div');
-    row.append(node('dt', key.replaceAll('_', ' ')), node('dd', typeof value === 'object' ? JSON.stringify(value) : value));
-    return row;
-  }));
-  if (!$('metrics').childElementCount) $('metrics').textContent = 'No telemetry received';
   renderJob(data.job);
 }
 
@@ -236,9 +229,8 @@ for (const choice of ['confirm', 'cancel']) {
   $(choice).onclick = () => action('jobs/' + job.id + '/' + choice);
 }
 
-function run(item, telemetry = $('telemetry').checked) {
+function run(item) {
   const body = item.target ? { upload_id: item.id } : { library_id: item.id };
-  if (telemetry && (item.target === 'wii' || /^wii (dol|elf)$/i.test(item.kind))) body.telemetry = true;
   if (device.state === 'launcher' && !active()) {
     action('runs', body);
   } else if (device.state === 'serving' && !active() && device.run_id != null) {
@@ -318,7 +310,6 @@ async function upload(files) {
   const launch = !active() && ['launcher', 'serving'].includes(state);
   const target = /\.elf$/i.test(files[0].name) ? 'wii' : /\.gc\.dol$/i.test(files[0].name) ? 'gc' : one('input[name=platform]:checked').value;
   one('input[name=platform][value="' + target + '"]').checked = true;
-  const telemetry = $('telemetry').checked;
   const form = new FormData();
   form.append('file', files[0]);
   uploading = true;
@@ -329,7 +320,7 @@ async function upload(files) {
     const item = await request('uploads?target=' + target, form);
     if (!catalog.uploads.some(upload => upload.id === item.id)) setItems('uploads', [item, ...catalog.uploads]);
     $('uploads').click();
-    if (launch && online && !active() && device.state === state && device.run_id === run_id) run(item, telemetry);
+    if (launch && online && !active() && device.state === state && device.run_id === run_id) run(item);
     else notice('Uploaded. Launch from Recent uploads when ready.');
   } catch (error) {
     if (!$('login').open) notice(error.message, true);

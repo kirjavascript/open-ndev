@@ -17,15 +17,7 @@ A drop launches from the idle menu. During a run, confirm replacement of that ex
 
 **Verify** runs separately from launch and never resets the console. It checks the prepared image, so a compressed disc may need conversion first. Wii hashes are checked with rvthtool; scrubbed images may fail despite booting. For GameCube only the disc layout and file bounds are checked. Verified and failed results persist under $XDG_CACHE_HOME/ndev/verification (default ~/.cache/ndev/verification). Changed source parts or converted images invalidate the result. A launch always checks layout and IOS, never hashes, even after a failed verification.
 
-For Makefiles or editor tasks (Python 3, no third-party packages):
-
-    python3 homebrew/run.py build/game.elf
-    python3 homebrew/run.py --gc build/demo.dol
-    python3 homebrew/run.py --replace 12 build/game.elf
-    sh homebrew/build.sh
-    python3 homebrew/run.py --telemetry target/homebrew/telemetry.elf
-
-Serving means disc emulation started and reset was sent. It does not mean the game reached main. The timeline shows first command and completed read when observed. Only an [instrumented Wii build](README.md) reports target logs, counters or heartbeat over MrEXI. Enable telemetry only for these builds. It does not capture retail OSReport. DI charts show delivered data, command rate and mean completed read latency, including emulated seek time, not game FPS. Samples are taken roughly four times per second while serving a title. Use -v for additional trace summaries. Menu controller data is last seen while a title runs.
+Serving means disc emulation started and reset was sent. It does not mean the game reached main. The timeline shows first command and completed read when observed. DI charts show delivered data, command rate and mean completed read latency, including emulated seek time, not game FPS. Samples are taken roughly four times per second while serving a title. Use -v for additional trace summaries. Menu controller data is last seen while a title runs.
 
 ## API
 
@@ -42,11 +34,11 @@ All paths below are relative to /api/v1. Only proxy mode requires Authorization:
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| GET | status | State, hardware, run, job, milestones, last error and target metrics |
+| GET | status | State, hardware, run, job, milestones and last error |
 | GET | library, uploads | Arrays of current source IDs. Library IDs can change after a rescan. Disc verification is unchecked, verified or failed; null for unsupported entries |
 | POST | library/{id}/verify | Run a cancellable verification job without launching the disc |
 | POST | uploads?target=wii or uploads?target=gc | One multipart file field, returns metadata and an ID, never launches by itself |
-| POST | runs | One of upload_id or library_id. Optional numeric replace_run_id and boolean telemetry |
+| POST | runs | One of upload_id or library_id. Optional numeric replace_run_id |
 | GET | jobs/{id} | Latest phase, progress, warning, error, done, run_id. Last 64 jobs |
 | POST | jobs/{id}/confirm or jobs/{id}/cancel | Resolve a warning or cancel preparation |
 | POST | launcher | Cancel preparation and return to the launcher. No reset if already there |
@@ -73,4 +65,4 @@ Example Caddy site on the same machine, with the internal CA trusted on the phon
         }
     }
 
-Preserve Host and Origin and disable buffering for SSE. With --origin only that HTTPS authority is accepted, including for scripts. Use the proxy URL instead of localhost for curl. The included Python helper is for direct loopback mode only. Sign in on the phone with the same session token. Never put the token in a URL.
+Preserve Host and Origin and disable buffering for SSE. With --origin only that HTTPS authority is accepted, including for scripts. Use the proxy URL instead of localhost for curl. Sign in on the phone with the same session token. Never put the token in a URL.

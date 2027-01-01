@@ -254,9 +254,7 @@ impl Device<'_> {
         let mut worker: Option<Worker> = None;
         let mut pending: Option<Prepared> = None;
         let mut active = None;
-        let mut reader = None;
         let mut next_progress = Instant::now();
-        let mut next_poll = Instant::now();
         let mut last_progress = None;
         let mut return_after_cancel = false;
         let mut handoff: Option<MenuReturn> = None;
@@ -336,12 +334,6 @@ impl Device<'_> {
                         ctl.log("DI", "info", reason);
                         back = true;
                     }
-                }
-            }
-            if let Some(r) = &mut reader {
-                if Instant::now() >= next_poll {
-                    ctl.target(telemetry::Reader::poll(r, self.exi)?);
-                    next_poll = Instant::now() + Duration::from_millis(80);
                 }
             }
             if worker.is_none() && pending.is_none() && lib.poll(&mut menu.selected) {
@@ -502,7 +494,6 @@ impl Device<'_> {
                         self.stop,
                     )?);
                 }
-                reader = None;
                 active = None;
                 ctl.clear_run();
                 ctl.reject_queued();
@@ -535,11 +526,6 @@ impl Device<'_> {
                 disc.file.read(0, &mut header)?;
                 let gc = header[28..32] == nod::GCN_MAGIC;
                 drop(emu.take());
-                reader = if build.telemetry {
-                    Some(telemetry::Reader::start(self.exi)?)
-                } else {
-                    None
-                };
                 let launcher = if gc {
                     None
                 } else {

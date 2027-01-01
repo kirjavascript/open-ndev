@@ -234,14 +234,12 @@ fn bad(message: &'static str) -> Error {
 }
 
 async fn run(State(hub): State<Hub>, Json(body): Json<Value>) -> Result<Response, Error> {
-    let invalid =
-        bad("Expected one upload_id or library_id, optional replace_run_id and telemetry");
+    let invalid = bad("Expected one upload_id or library_id, optional replace_run_id");
     let fields = body.as_object().ok_or(invalid)?;
     if fields.contains_key("upload_id") == fields.contains_key("library_id")
         || !fields.iter().all(|(key, v)| match key.as_str() {
             "library_id" | "upload_id" => v.as_str().is_some_and(|s| !s.trim().is_empty()),
             "replace_run_id" => v.is_u64(),
-            "telemetry" => v.is_boolean(),
             _ => false,
         })
     {

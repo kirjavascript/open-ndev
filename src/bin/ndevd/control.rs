@@ -1,13 +1,12 @@
 use super::{
     http,
     library::{Entry, Library},
-    telemetry, verify,
+    verify,
 };
 use ndev::{image::Progress, odem::Metrics};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     io,
     net::SocketAddr,
     path::PathBuf,
@@ -50,14 +49,12 @@ pub struct Status {
     pub last_error: Option<String>,
     pub job: Option<Job>,
     pub timeline: Vec<Value>,
-    pub target_metrics: BTreeMap<String, f64>,
 }
 
 pub struct Build {
     pub path: PathBuf,
     pub name: String,
     pub gc: bool,
-    pub telemetry: bool,
     pub upload: Option<Arc<http::Upload>>,
 }
 impl Build {
@@ -66,7 +63,6 @@ impl Build {
             path: entry.path.clone(),
             name: entry.label.clone(),
             gc: entry.gc,
-            telemetry: false,
             upload: None,
         }
     }
@@ -200,7 +196,7 @@ impl Control {
                 "Explicit replacement of the current run is required",
             ));
         }
-        let mut build = if let Some(id) = body["upload_id"].as_str() {
+        let build = if let Some(id) = body["upload_id"].as_str() {
             let upload = self
                 .http
                 .as_ref()
@@ -211,24 +207,10 @@ impl Control {
                 name: upload.name.clone(),
                 gc: upload.target == "gc",
                 upload: Some(upload),
-                telemetry: false,
             }
         } else {
             Build::library(self.entry(body, lib)?)
         };
-        build.telemetry = body["telemetry"] == true;
-        if build.telemetry
-            && (build.gc
-                || !build.path.extension().is_some_and(|s| {
-                    s.eq_ignore_ascii_case("dol") || s.eq_ignore_ascii_case("elf")
-                }))
-        {
-            return Err((
-                400,
-                "invalid_target".into(),
-                "Telemetry requires an instrumented Wii executable".into(),
-            ));
-        }
         Ok(build)
     }
     fn action(&self, req: &http::Request, lib: &Library) -> Result<Action, Failure> {
@@ -388,7 +370,6 @@ impl Control {
         self.status.title = None;
         self.status.target = None;
         self.status.started_ms = None;
-        self.status.target_metrics.clear();
         self.status.hardware.menu_connected = false;
         self.counters = Metrics::default();
         self.last = Instant::now();
@@ -401,30 +382,6 @@ impl Control {
         self.status.started_ms = Some(now());
         self.milestone("reset", now());
         self.finish("serving", None);
-    }
-    pub fn target(&mut self, events: Vec<telemetry::Event>) {
-        use telemetry::Event::*;
-        if events.is_empty() {
-            return;
-        }
-        for event in events {
-            match event {
-                Log(s) => self.log("homebrew", "info", &s),
-                Dropped(n) => self.log("homebrew", "warn", &format!("Dropped {n} events")),
-                Heartbeat => {
-                    self.status
-                        .target_metrics
-                        .insert("heartbeat_ms".into(), now() as f64);
-                }
-                Metric(name, value) => {
-                    let map = &mut self.status.target_metrics;
-                    if map.len() < 64 || map.contains_key(&name) {
-                        map.insert(name, value);
-                    }
-                }
-            }
-        }
-        self.publish();
     }
     pub fn sample(&mut self, emu: &ndev::odem::Odem) {
         if !self.enabled() || self.last.elapsed().as_millis() < 250 {

@@ -10,8 +10,6 @@ mod http;
 mod library;
 #[path = "ndev_run/package.rs"]
 mod package;
-#[path = "ndevd/telemetry.rs"]
-mod telemetry;
 #[path = "ndevd/ui.rs"]
 mod ui;
 #[path = "ndevd/verify.rs"]
