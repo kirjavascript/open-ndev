@@ -212,6 +212,22 @@ impl Menu {
     }
 }
 
+struct MenuReturn {
+    reads: u64,
+    last_progress: Duration,
+}
+
+impl MenuReturn {
+    fn stalled(&mut self, elapsed: Duration, reads: u64) -> bool {
+        // IOS can still be loading the launcher six seconds after the ID read.
+        if reads != self.reads {
+            self.reads = reads;
+            self.last_progress = elapsed;
+        }
+        elapsed - self.last_progress >= Duration::from_secs(6) || elapsed >= Duration::from_secs(20)
+    }
+}
+
 pub struct Device<'a> {
     pub kit: connection::Kit,
     pub cold_boot: bool,
@@ -243,7 +259,7 @@ impl Device<'_> {
         let mut next_poll = Instant::now();
         let mut last_progress = None;
         let mut return_after_cancel = false;
-        let mut returning_in_place = false;
+        let mut handoff: Option<MenuReturn> = None;
         self.back.store(false, Ordering::Relaxed);
         eprintln!("Serving menu. Press Ctrl+C to stop.");
         while !self.stop.load(Ordering::Relaxed) {
@@ -255,10 +271,10 @@ impl Device<'_> {
                 }
                 next_usb = Instant::now() + Duration::from_secs(1);
             }
-            if returning_in_place {
+            if let (Some(progress), Some(device)) = (&mut handoff, &emu) {
                 if menu.heartbeat.is_some() {
-                    returning_in_place = false;
-                } else if waiting.elapsed() > Duration::from_secs(6) {
+                    handoff = None;
+                } else if progress.stalled(waiting.elapsed(), device.metrics().reads) {
                     ctl.log(
                         "DI",
                         "warn",
@@ -273,7 +289,7 @@ impl Device<'_> {
                         self.verbose,
                         self.stop,
                     )?);
-                    returning_in_place = false;
+                    handoff = None;
                     waiting = Instant::now();
                     ctl.milestone("fallback reset", control::now());
                     ctl.publish();
@@ -468,8 +484,14 @@ impl Device<'_> {
                     menu.dirty = true;
                     continue;
                 }
-                returning_in_place = emu.as_ref().is_some_and(odem::Odem::wii_rebooted);
-                if !returning_in_place {
+                handoff = emu
+                    .as_ref()
+                    .filter(|device| device.serving_launcher())
+                    .map(|device| MenuReturn {
+                        reads: device.metrics().reads,
+                        last_progress: Duration::ZERO,
+                    });
+                if handoff.is_none() {
                     let file = dlffile::open(self.menu_path)?;
                     drop(emu.take());
                     emu = Some(switch(
@@ -487,7 +509,7 @@ impl Device<'_> {
                 menu = Menu::default();
                 waiting = Instant::now();
                 ctl.milestone(
-                    if returning_in_place {
+                    if handoff.is_some() {
                         "Wii Menu restart"
                     } else {
                         "reset"
@@ -531,7 +553,7 @@ impl Device<'_> {
                     self.stop,
                 )?;
                 if let Some(file) = launcher {
-                    game.set_wii_launcher(file, package::PART as u64);
+                    game.set_wii_launcher(file);
                 }
                 emu = Some(game);
                 active = Some((disc._image, build.upload));
@@ -547,5 +569,24 @@ impl Device<'_> {
         drop(emu);
         drop(active);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuReturn;
+    use std::time::Duration;
+
+    #[test]
+    fn menu_return_waits_for_reads_but_bounds_retries() {
+        let mut progress = MenuReturn {
+            reads: 100,
+            last_progress: Duration::ZERO,
+        };
+        assert!(!progress.stalled(Duration::from_secs(5), 124));
+        assert!(!progress.stalled(Duration::from_secs(6), 124));
+        assert!(!progress.stalled(Duration::from_secs(8), 132));
+        assert!(progress.stalled(Duration::from_secs(14), 132));
+        assert!(progress.stalled(Duration::from_secs(20), 150));
     }
 }

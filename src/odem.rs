@@ -79,6 +79,7 @@ struct WiiBoot {
     table_seen: bool,
     partition: Option<[u8; 12]>,
     after_reset: bool,
+    first_after_reset: bool,
     rebooted: bool,
 }
 
@@ -92,9 +93,11 @@ impl WiiBoot {
     fn reset(&mut self) {
         self.step = 0;
         self.after_reset = self.table_seen;
+        self.first_after_reset = self.partition.is_some();
     }
 
     fn observe(&mut self, cmd: &[u8; 12]) {
+        self.first_after_reset = false;
         let [id, header, table] = Self::READS;
         if self.step == 2 {
             if *cmd == table {
@@ -159,8 +162,8 @@ struct EmuState {
     cover_state_start: Option<Instant>,
     eject_requested: bool,
     wii_boot: WiiBoot,
-    launcher: Option<(DiscFile, u64)>,
-    partition_alias: Option<(u64, u64)>,
+    launcher: Option<DiscFile>,
+    serving_launcher: bool,
     error_code: u32,
     last_error: u32,
     cmd_buf: [u8; 12],
@@ -199,7 +202,7 @@ impl EmuState {
             eject_requested: false,
             wii_boot: WiiBoot::default(),
             launcher: None,
-            partition_alias: None,
+            serving_launcher: false,
             error_code: NO_ERROR,
             last_error: 0,
             cmd_buf: [0; 12],
@@ -230,15 +233,17 @@ impl EmuState {
     }
 
     fn observe_boot(&mut self, cmd: &[u8; 12]) -> Option<DiscFile> {
+        // HOME can reopen the old partition without reading the table. Supply
+        // the launcher ID before IOS decides whether to reuse the old layout.
+        let early = self.wii_boot.first_after_reset && *cmd == WiiBoot::READS[0];
+        let rebooted = self.wii_boot.rebooted;
         self.wii_boot.observe(cmd);
-        if !self.wii_boot.rebooted {
+        if rebooted || !(early || self.wii_boot.rebooted && *cmd == WiiBoot::READS[2]) {
             return None;
         }
-        let (menu, partition) = self.launcher.take()?;
-        // IOS can reuse the game's partition offset instead of reading the table again.
-        if Some(*cmd) == self.wii_boot.partition {
-            self.partition_alias = Some((cmd_get_offset(cmd), partition));
-        }
+        let menu = self.launcher.take()?;
+        self.wii_boot.rebooted = true;
+        self.serving_launcher = true;
         self.disc_size = menu.get_size();
         self.base_offset = 0;
         self.prefetch = None;
@@ -329,14 +334,7 @@ fn cmd_inquiry(state: &mut EmuState, di: &DiDevice, cmd: &[u8]) {
 fn cmd_read(state: &mut EmuState, cmd: &[u8]) {
     emu_log(state, "Read\n");
 
-    let mut addr = cmd_get_offset(cmd) + state.base_offset;
-    if let Some((cached, actual)) = state.partition_alias {
-        if cmd == WiiBoot::READS[2] {
-            state.partition_alias = None;
-        } else if addr >= cached {
-            addr = addr - cached + actual;
-        }
-    }
+    let addr = cmd_get_offset(cmd) + state.base_offset;
     let len = ((cmd[8] as u32) << 24)
         | ((cmd[9] as u32) << 16)
         | ((cmd[10] as u32) << 8)
@@ -1494,8 +1492,12 @@ impl Odem {
         self.state.lock().unwrap().metrics
     }
 
-    pub fn set_wii_launcher(&self, menu: DiscFile, partition: u64) {
-        self.state.lock().unwrap().launcher = Some((menu, partition));
+    pub fn set_wii_launcher(&self, menu: DiscFile) {
+        self.state.lock().unwrap().launcher = Some(menu);
+    }
+
+    pub fn serving_launcher(&self) -> bool {
+        self.state.lock().unwrap().serving_launcher
     }
 
     pub fn wii_rebooted(&self) -> bool {
@@ -1618,35 +1620,25 @@ mod tests {
     }
 
     #[test]
-    fn home_return_serves_the_launcher_on_the_first_partition_read() -> crate::Result<()> {
+    fn home_returns_the_launcher_id_before_partition_selection() -> crate::Result<()> {
         let image = crate::image::Image::new()?;
         std::fs::File::create(&image.path)?.set_len(0x300000)?;
         let [id, header, table] = super::WiiBoot::READS;
         let game = [0xa8, 0, 0, 0, 3, 0xe0, 0, 0, 0, 0, 2, 0xc0];
-        for trigger in [game, table] {
-            let mut s = EmuState::new();
-            s.launcher = Some((crate::dlffile::open(&image.path)?, 0x50000));
-            for cmd in [id, header, table, game, id, header, game] {
-                assert!(s.observe_boot(&cmd).is_none());
-            }
-            s.wii_boot.reset();
-            assert!(s.observe_boot(&id).is_none());
-            assert!(s.observe_boot(&header).is_none());
-            assert!(s.observe_boot(&trigger).is_some());
-            s.drive_state = DriveState::Ready;
-            super::cmd_read(&mut s, &trigger);
-            if trigger == game {
-                assert_eq!(s.read_addr, 0x50000);
-                let mut tmd = game;
-                tmd[7] = 0xb0;
-                assert!(s.observe_boot(&tmd).is_none());
-                super::cmd_read(&mut s, &tmd);
-                assert_eq!(s.read_addr, 0x502c0);
-            }
-            super::cmd_read(&mut s, &table);
-            assert_eq!(s.read_addr, 0x40000);
-            assert!(s.partition_alias.is_none());
+        let mut s = EmuState::new();
+        s.launcher = Some(crate::dlffile::open(&image.path)?);
+        s.wii_boot.reset();
+        for cmd in [id, header, table, game, id, header, game] {
+            assert!(s.observe_boot(&cmd).is_none());
         }
+        s.wii_boot.reset();
+        assert!(s.observe_boot(&game).is_none());
+        assert!(s.observe_boot(&id).is_none());
+        s.wii_boot.reset();
+        assert!(s.observe_boot(&id).is_some());
+        assert!(s.wii_boot.rebooted && s.serving_launcher);
+        assert!(s.observe_boot(&header).is_none());
+        assert!(s.observe_boot(&table).is_none());
         Ok(())
     }
 

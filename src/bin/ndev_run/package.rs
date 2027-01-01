@@ -11,7 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-pub(super) const PART: usize = 0x50000;
+const PART: usize = 0x50000;
 const DATA: usize = PART + 0x8000;
 const GROUP: usize = 64 * 0x7c00;
 const DISC_SIZE: u64 = 4_699_979_776;
