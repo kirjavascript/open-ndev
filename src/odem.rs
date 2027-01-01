@@ -73,10 +73,58 @@ struct ReadAheadBuffer {
     addr: u64,
 }
 
+#[derive(Default)]
+struct WiiBoot {
+    step: usize,
+    table_seen: bool,
+    partition: Option<[u8; 12]>,
+    after_reset: bool,
+    rebooted: bool,
+}
+
+impl WiiBoot {
+    const READS: [[u8; 12]; 3] = [
+        [DI_CMD_READ, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0x20],
+        [DI_CMD_READ, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0x60],
+        [DI_CMD_READ, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0x20],
+    ];
+
+    fn reset(&mut self) {
+        self.step = 0;
+        self.after_reset = self.table_seen;
+    }
+
+    fn observe(&mut self, cmd: &[u8; 12]) {
+        let [id, header, table] = Self::READS;
+        if self.step == 2 {
+            if *cmd == table {
+                self.rebooted |= self.after_reset;
+                self.table_seen = true;
+                self.after_reset = false;
+            } else if self.table_seen
+                && cmd[..4] == [DI_CMD_READ, 0, 0, 0]
+                && cmd[8..] == [0, 0, 2, 0xc0]
+            {
+                // IOS reopens the game partition at launch. Wii Menu can repeat
+                // that sequence after RESET without rereading the partition table.
+                self.rebooted |= self.after_reset && self.partition == Some(*cmd);
+                self.partition.get_or_insert(*cmd);
+                self.after_reset = false;
+            }
+        }
+        self.step = if self.step == 1 && *cmd == header {
+            2
+        } else {
+            usize::from(*cmd == id)
+        };
+    }
+}
+
 struct EmuState {
     drive_state: DriveState,
     cover_state_start: Option<Instant>,
     eject_requested: bool,
+    wii_boot: WiiBoot,
     error_code: u32,
     last_error: u32,
     cmd_buf: [u8; 12],
@@ -111,6 +159,7 @@ impl EmuState {
             drive_state: DriveState::IdNotRead,
             cover_state_start: None,
             eject_requested: false,
+            wii_boot: WiiBoot::default(),
             error_code: NO_ERROR,
             last_error: 0,
             cmd_buf: [0; 12],
@@ -1027,6 +1076,7 @@ fn handle_error_response(state: &mut EmuState, di: &DiDevice) {
 
 fn handle_reset(state: &mut EmuState, di: &DiDevice) {
     eprintln!("  RESET: Starting reset sequence...");
+    state.wii_boot.reset();
     match state.drive_state {
         DriveState::Ready | DriveState::MotorStop | DriveState::NoDiscId => {
             state.drive_state = DriveState::IdNotRead;
@@ -1278,6 +1328,7 @@ fn emulator_thread(
             }
             let _ = di.ack_command();
             s.cmd_buf = cmd;
+            s.wii_boot.observe(&cmd);
         }
 
         if s.read_remaining != 0 {
@@ -1317,6 +1368,10 @@ impl Odem {
         self.running.load(Ordering::SeqCst)
     }
 
+    pub fn wii_rebooted(&self) -> bool {
+        self.state.lock().unwrap().wii_boot.rebooted
+    }
+
     pub fn eject_requested(&self) -> bool {
         self.state.lock().unwrap().eject_requested
     }
@@ -1343,6 +1398,54 @@ impl Drop for Odem {
 #[cfg(test)]
 mod tests {
     use super::{command_pending, eject_pressed, motor_stop, pending_event, DriveState, EmuState};
+
+    #[test]
+    fn wii_menu_requires_a_second_boot_after_reset() {
+        let mut boot = super::WiiBoot::default();
+        let [id, header, table] = super::WiiBoot::READS;
+        let inquiry = [0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let partition = [0xa8, 0, 0, 0, 3, 0xe0, 0, 0, 0, 0, 2, 0xc0];
+        boot.reset();
+        boot.reset();
+        for cmd in [inquiry, id, header, table, id, header, table] {
+            boot.observe(&cmd);
+        }
+        assert!(!boot.rebooted);
+        boot.reset();
+        for cmd in [id, header, partition, id, header] {
+            boot.observe(&cmd);
+        }
+        boot.reset();
+        boot.observe(&table);
+        assert!(!boot.rebooted);
+        for cmd in [inquiry, id, header, table] {
+            boot.observe(&cmd);
+        }
+        assert!(boot.rebooted);
+    }
+
+    #[test]
+    fn galaxy_reopens_the_game_partition_without_the_table() {
+        let mut boot = super::WiiBoot::default();
+        let [id, header, table] = super::WiiBoot::READS;
+        let game = [0xa8, 0, 0, 0, 3, 0xe0, 0, 0, 0, 0, 2, 0xc0];
+        let mut other = game;
+        other[5] = 0x40;
+        for cmd in [id, header, table, game, id, header, game, id, header, game] {
+            boot.observe(&cmd);
+        }
+        assert!(!boot.rebooted);
+        boot.reset();
+        for cmd in [id, header, other] {
+            boot.observe(&cmd);
+        }
+        assert!(!boot.rebooted);
+        boot.reset();
+        for cmd in [id, header, game] {
+            boot.observe(&cmd);
+        }
+        assert!(boot.rebooted);
+    }
 
     #[test]
     fn front_panel_eject_ignores_disc_insertion_and_reset() {

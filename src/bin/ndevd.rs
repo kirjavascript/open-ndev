@@ -343,6 +343,10 @@ fn main() -> ndev::Result<()> {
                 eprintln!("Disc ejected. Returning to menu.");
                 break;
             }
+            if playing.wii_rebooted() {
+                eprintln!("Wii disc reboot detected. Returning to menu.");
+                break;
+            }
             sleep(Duration::from_millis(50));
         }
         if stop.load(Ordering::Relaxed) || !playing.is_running() {
