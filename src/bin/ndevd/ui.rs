@@ -117,6 +117,60 @@ impl Frame {
     fn rect(&mut self, x: u16, y: u16, w: u16, h: u16, r: u16, color: u32) {
         self.command(0x10000 | u32::from(r), x, y, w, h, color);
     }
+    fn logo(&mut self) {
+        const TUX: [&[u8; 24]; 24] = [
+            b".........######.........",
+            b"........########........",
+            b".......##########.......",
+            b".......##########.......",
+            b"......###ww##ww###......",
+            b"......##www##www##......",
+            b"......##ww#ww#ww##......",
+            b"......##ww#ww#ww##......",
+            b"......###yyyyyy###......",
+            b"......##yyyyyyyy##......",
+            b".....###wwyyyyww###.....",
+            b".....##wwwwwwwwww##.....",
+            b"....###wwwwwwwwww###....",
+            b"...###wwwwwwwwwwww###...",
+            b"...###wwwwwwwwwwww###...",
+            b"..###wwwwwwwwwwwwww###..",
+            b"..###wwwwwwwwwwwwww###..",
+            b"..###wwwwwwwwwwwwww###..",
+            b"..#yyywwwwwwwwwwwwyyy#..",
+            b"..yyyyywwwwwwwwwwyyyyy..",
+            b".yyyyyyywwwwwwwwyyyyyyy.",
+            b".yyyyyyyywwwwwwyyyyyyyy.",
+            b"...yyyyyy######yyyyyy...",
+            b".....yyy........yyy.....",
+        ];
+        for (i, rows) in TUX.chunks_exact(8).enumerate() {
+            for (pixel, ink) in [
+                (b'#', color(32, 134, 126)),
+                (b'w', WHITE),
+                (b'y', color(178, 38, 174)),
+            ] {
+                self.command(0x30000, 36, 24 + i as u16 * 16, 48, 16, ink);
+                for x in 0..24 {
+                    self.0.push(
+                        rows.iter()
+                            .rev()
+                            .fold(0, |bits, row| bits << 1 | u8::from(row[x] == pixel)),
+                    );
+                }
+            }
+        }
+
+        self.command(0x30000, 96, 40, 80, 16, INK);
+        for glyph in [
+            [0xff, 0xff, 0x07, 0x0e, 0x1c, 0x38, 0x70, 0xff, 0xff, 0],
+            [0xff, 0xff, 0xc3, 0xc3, 0xc3, 0xc3, 0xe7, 0x7e, 0x3c, 0],
+            [0xff, 0xff, 0xdb, 0xdb, 0xdb, 0xdb, 0xc3, 0xc3, 0, 0],
+            [0x07, 0x1f, 0x7c, 0xf0, 0xc0, 0xf0, 0x7c, 0x1f, 0x07, 0],
+        ] {
+            self.0.extend_from_slice(&glyph);
+        }
+    }
     fn text(&mut self, x: u16, y: u16, s: &str, color: u32) {
         self.command(0x30000, x, y, 12 * s.len() as u16, 14, color);
         for c in s.bytes() {
@@ -230,18 +284,7 @@ pub fn draw(entries: &[Entry], selected: usize, status: Option<&str>) -> Vec<u8>
     let mut ui = Frame(Vec::new());
     ui.rect(0, 0, 640, 480, 0, SKY);
     ui.command(0x20004, 0, 0, 640, 480, color(218, 133, 122));
-    for i in 0..4 {
-        ui.rect(
-            40 + i % 2 * 16,
-            32 + i / 2 * 16,
-            12,
-            12,
-            4,
-            if i == 1 { AQUA } else { INK },
-        );
-    }
-    ui.text(84, 39, "NDEV", INK);
-    ui.text(148, 39, "LAUNCHER", SLATE);
+    ui.logo();
     let page = selected / PAGE;
     for (right, value) in [
         (526, if entries.is_empty() { 0 } else { page + 1 }),
