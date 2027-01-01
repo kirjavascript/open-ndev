@@ -3,6 +3,10 @@ set -eu
 src=$(dirname "$0")
 out=${1:-"$src/../target/launcher"}
 mkdir -p "$out"
-lld=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
-clang --target=powerpc-none-eabi -mcpu=750 -ffreestanding -fno-builtin -Os -Wall -Wextra -Werror -c "$src/menu.c" -o "$out/menu.o"
-"$lld" -flavor gnu -m elf32ppc -s -z max-page-size=32 -T "$src/menu.ld" "$out/menu.o" -o "$src/menu.elf"
+lib=${DEVKITPRO:?Set DEVKITPRO}/libogc
+"${DEVKITPPC:-$DEVKITPRO/devkitPPC}/bin/powerpc-eabi-gcc" \
+    -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float -Os -Wall -Wextra -Werror \
+    -I"$lib/include" "$src/menu.c" -L"$lib/lib/wii" -lwiiuse -lbte -logc -lm \
+    -Wl,--gc-sections,--wrap=CONF_SaveChanges,--section-start,.init=0x80004000 \
+    -Wl,-z,max-page-size=32 -s -o "$out/menu.elf"
+cp "$out/menu.elf" "$src/menu.elf"

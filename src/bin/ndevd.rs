@@ -19,10 +19,13 @@ const REPORT: u32 = u32::from_be_bytes(*b"NDV2");
 const FRAME: u32 = u32::from_be_bytes(*b"HOS2");
 const MAX_FRAME: usize = 6144;
 
-fn header(magic: u32, session: u32, a: u32, b: u32, c: u32) -> [u8; 32] {
+fn header(magic: u32, session: u32, a: u32, b: u32, c: u32, pointer: u32) -> [u8; 32] {
     let mut data = [0; 32];
     let mut check = !0;
-    for (chunk, value) in data.chunks_exact_mut(4).zip([magic, session, a, b, c]) {
+    for (chunk, value) in data
+        .chunks_exact_mut(4)
+        .zip([magic, session, a, b, c, pointer])
+    {
         chunk.copy_from_slice(&value.to_be_bytes());
         check ^= value;
     }
@@ -36,6 +39,7 @@ struct Report {
     buttons: u32,
     displayed: u32,
     ticks: u32,
+    pointer: Option<(u16, u16)>,
 }
 
 fn report(data: &[u8]) -> Option<Report> {
@@ -44,7 +48,13 @@ fn report(data: &[u8]) -> Option<Report> {
     }
     let word = |i: usize| u32::from_be_bytes(data[i..i + 4].try_into().unwrap());
     let (session, buttons, displayed, ticks) = (word(4), word(8), word(12), word(16));
-    if session == 0 || data != header(REPORT, session, buttons, displayed, ticks) {
+    let pos = word(20);
+    let pointer = match ((pos >> 16) as u16, pos as u16) {
+        (0, 0) => None,
+        (x @ 0x8000..=0x827f, y @ 0..=479) => Some((x & 0x7fff, y)),
+        _ => return None,
+    };
+    if session == 0 || data != header(REPORT, session, buttons, displayed, ticks, pos) {
         return None;
     }
     Some(Report {
@@ -52,6 +62,7 @@ fn report(data: &[u8]) -> Option<Report> {
         buttons,
         displayed,
         ticks,
+        pointer,
     })
 }
 
@@ -68,7 +79,7 @@ fn present(exi: &ExiDevice, session: u32, id: u32, mut data: Vec<u8>) -> ndev::R
     for (i, chunk) in data.chunks(256).enumerate() {
         exi.write_shared_memory(64 + i as u32 * 256, chunk.len() as u32, chunk)?;
     }
-    exi.write_shared_memory(32, 32, &header(FRAME, session, id, len as u32, digest))
+    exi.write_shared_memory(32, 32, &header(FRAME, session, id, len as u32, digest, 0))
 }
 
 struct Disc {
@@ -186,16 +197,22 @@ fn serve(
         } else {
             let pressed = input.buttons & !held;
             held = input.buttons;
+            let count = library.entries.len();
+            let next = match (ui::turn_page(selected, count, pressed), input.pointer) {
+                (Some(i), _) => i,
+                (None, Some(point)) => match ui::hit(selected, count, point) {
+                    Some(i) => i,
+                    None => continue,
+                },
+                (None, None) => ui::navigate(selected, count, pressed),
+            };
             if pressed & 0x100 != 0 {
                 preparing = true;
                 status = Some("PREPARING IMAGE");
-            } else {
-                let next = ui::navigate(selected, library.entries.len(), pressed);
-                if next == selected {
-                    continue;
-                }
-                selected = next;
+            } else if next == selected {
+                continue;
             }
+            selected = next;
         }
         held = input.buttons;
         frame = frame.wrapping_add(1);
@@ -374,20 +391,51 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_or_incompatible_reports() {
-        let mut bytes = header(REPORT, 3, 0x100, 7, 10);
+        let mut bytes = header(REPORT, 3, 0x100, 7, 10, 0);
         assert_eq!(
             report(&bytes),
             Some(Report {
                 session: 3,
                 buttons: 0x100,
                 displayed: 7,
-                ticks: 10
+                ticks: 10,
+                pointer: None,
             })
         );
         assert!(report(&bytes[..31]).is_none());
-        assert!(report(&header(REPORT - 1, 3, 0, 7, 10)).is_none());
+        assert!(report(&header(REPORT - 1, 3, 0, 7, 10, 0)).is_none());
         bytes[29] ^= 1;
         assert!(report(&bytes).is_none());
+    }
+
+    #[test]
+    fn pointer_is_checked_and_only_hits_populated_tiles_on_the_current_page() {
+        let mut data = header(REPORT, 1, 0x100, 3, 1, 0x80e60056);
+        let point = report(&data).unwrap().pointer.unwrap();
+        assert_eq!(point, (230, 86));
+        assert_eq!(ui::hit(0, 8, point), Some(1));
+        assert_eq!(ui::hit(6, 8, point), Some(7));
+        assert_eq!(ui::hit(6, 7, point), None);
+        assert_eq!(ui::hit(0, 8, (216, 86)), None);
+        assert_eq!(ui::hit(0, 8, (36, 222)), None);
+        assert_eq!(ui::hit(0, 8, (603, 373)), Some(5));
+        data[21] ^= 1;
+        assert!(report(&data).is_none());
+        for bad in [1, 0x82800000, 0x800001e0] {
+            assert!(report(&header(REPORT, 1, 0, 3, 1, bad)).is_none());
+        }
+    }
+
+    #[test]
+    fn page_turns_wrap_and_clamp_on_a_partial_page() {
+        assert_eq!(ui::turn_page(2, 16, 0x20), Some(8));
+        assert_eq!(ui::turn_page(8, 16, 0x40), Some(2));
+        assert_eq!(ui::turn_page(5, 16, 0x40), Some(15));
+        assert_eq!(ui::turn_page(15, 16, 0x20), Some(3));
+        assert_eq!(ui::turn_page(11, 16, 0x20), Some(15));
+        assert_eq!(ui::turn_page(3, 6, 0x20), None);
+        assert_eq!(ui::turn_page(3, 12, 0x60), None);
+        assert_eq!(ui::turn_page(3, 12, 0), None);
     }
 
     #[test]

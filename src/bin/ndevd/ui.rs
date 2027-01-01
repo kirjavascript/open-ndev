@@ -60,6 +60,32 @@ const FONT: [[u8; 5]; 39] = [
     [0, 0, 96, 0, 0],
 ];
 
+fn tile_origin(i: usize) -> (u16, u16) {
+    (36 + 194 * (i % 3) as u16, 86 + 152 * (i / 3) as u16)
+}
+
+pub fn hit(selected: usize, count: usize, (x, y): (u16, u16)) -> Option<usize> {
+    let start = selected / PAGE * PAGE;
+    (start..count.min(start + PAGE)).find(|i| {
+        let (left, top) = tile_origin(i % PAGE);
+        (left..left + 180).contains(&x) && (top..top + 136).contains(&y)
+    })
+}
+
+pub fn turn_page(at: usize, count: usize, pressed: u32) -> Option<usize> {
+    let pages = count.div_ceil(PAGE);
+    if pages < 2 {
+        return None;
+    }
+    let page = at / PAGE;
+    let next = match pressed & 0x60 {
+        0x40 => (page + pages - 1) % pages,
+        0x20 => (page + 1) % pages,
+        _ => return None,
+    };
+    Some((next * PAGE + at % PAGE).min(count - 1))
+}
+
 pub fn navigate(mut at: usize, count: usize, pressed: u32) -> usize {
     if pressed & 1 != 0 {
         at = (at + count - 1) % count;
@@ -226,7 +252,7 @@ pub fn draw(entries: &[Entry], selected: usize, status: Option<&str>) -> Vec<u8>
     }
     ui.text(536, 39, "/", SLATE);
     for i in 0..PAGE {
-        let (x, y) = (36 + 194 * (i % 3) as u16, 86 + 152 * (i / 3) as u16);
+        let (x, y) = tile_origin(i);
         if let Some(item) = entries.get(page * PAGE + i) {
             ui.tile(x, y, item, i == selected % PAGE);
         } else {

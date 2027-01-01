@@ -33,14 +33,14 @@ Install [RVT-H Tool (`rvthtool` v2.0.1, source mirror)](https://github.com/DrCri
 
 ### ndevd (experimental)
 
-Serve a native Wii launcher and a folder of games over DI and MrEXI. The Linux host handles navigation, layout, fonts and launching. The embedded Wii client reports GameCube controller input and renders drawing commands. Normal builds need no PowerPC toolchain. Install `rvthtool` to package the launcher disc.
+Serve a native Wii launcher and a folder of games over DI and MrEXI. The Linux host handles navigation, layout, fonts and launching. The embedded Wii client reports Wii Remote and GameCube controller input and renders drawing commands. Normal builds need no PowerPC toolchain. Install `rvthtool` to package the launcher disc.
 
 ```bash
 cargo build --release
 target/release/ndevd -f firmware ~/Downloads/ndev
 ```
 
-Start with a freshly powered NDEV and a GameCube controller in port 1. Use the D-pad to browse and A to launch. Left and right wrap across pages. Keep the host running: it serves disc reads on demand.
+Start with a freshly powered NDEV. Press a button on a Wii Remote already paired with the console, or use a GameCube controller in port 1. Hold the Wii Remote upright. Use the D-pad to browse and A to launch. With a powered sensor bar, point at a tile and press A to launch it. D-pad input hides the pointer until you move the Remote. Use **− / +** on the Wii Remote or **L / R** on the GameCube controller to switch pages. Left and right wrap across pages. Keep the host running: it serves disc reads on demand.
 
 **Return to the menu:** Press **Eject** on the NDEV during a game. For Wii games, try **HOME → Wii Menu**. If the NDEV starts booting the disc again after a drive reset, `ndevd` returns to the launcher instead. This detects a repeat Wii disc boot, not the button press itself. Normal motor stops and drive resets alone are ignored. To return manually from a second terminal, run the `kill -USR1 <pid>` command printed by `ndevd` when it launches the game. This remounts the menu and resets the console. Save first and wait for any writes to finish. There is no in-game controller shortcut: the menu client stops running when a game boots. Ctrl+C stops the host instead.
 
@@ -57,9 +57,9 @@ cc -O2 launcher/preview.c -o target/preview
 target/release/ndevd --preview 0 ~/Downloads/ndev | target/preview | ffplay -f rawvideo -pixel_format yuyv422 -video_size 640x480 -
 ```
 
-Only client changes need `sh launcher/build.sh` (Clang with PowerPC support and Rust's bundled linker). This regenerates `launcher/menu.elf`. Rebuild `ndevd` to embed it.
+Only client changes need `sh launcher/build.sh`. Install devkitPro’s `wii-dev` toolchain and set `DEVKITPRO` first (tested with devkitPPC GCC 16.2.0 and [libogc](launcher/libogc-LICENSE) 3.2.1). This regenerates `launcher/menu.elf`. Rebuild `ndevd` to embed it.
 
-MrEXI shared RAM uses big-endian 32-byte headers. At offset 0 the client publishes `NDV2`, session, held buttons, displayed frame ID and tick counter. At offset 32 the host publishes `HOS2`, session, frame ID, byte length and payload checksum after writing commands at offset 64. The client acknowledges each rendered frame before the host reuses the buffer. Only changed screens are sent.
+MrEXI shared RAM uses big-endian 32-byte headers. At offset 0 the client publishes `NDV2`, session, held buttons, displayed frame ID, tick counter and optional pointer at byte 20 (bit 31 set, X in bits 16–30 and Y in bits 0–15). At offset 32 the host publishes `HOS2`, session, frame ID, byte length and payload checksum after writing commands at offset 64. The client acknowledges each rendered frame before the host reuses the buffer. Only changed screens are sent.
 
 ### ndev-info
 
