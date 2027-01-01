@@ -243,6 +243,7 @@ impl Device<'_> {
         let mut next_poll = Instant::now();
         let mut last_progress = None;
         let mut return_after_cancel = false;
+        let mut returning_in_place = false;
         self.back.store(false, Ordering::Relaxed);
         eprintln!("Serving menu. Press Ctrl+C to stop.");
         while !self.stop.load(Ordering::Relaxed) {
@@ -253,6 +254,30 @@ impl Device<'_> {
                     return Err(ndev::NdevError::NotFound);
                 }
                 next_usb = Instant::now() + Duration::from_secs(1);
+            }
+            if returning_in_place {
+                if menu.heartbeat.is_some() {
+                    returning_in_place = false;
+                } else if waiting.elapsed() > Duration::from_secs(6) {
+                    ctl.log(
+                        "DI",
+                        "warn",
+                        "Wii Menu did not connect; resetting to launcher",
+                    );
+                    let file = dlffile::open(self.menu_path)?;
+                    drop(emu.take());
+                    emu = Some(switch(
+                        file,
+                        odem::Insertion::Launcher,
+                        self.reset,
+                        self.verbose,
+                        self.stop,
+                    )?);
+                    returning_in_place = false;
+                    waiting = Instant::now();
+                    ctl.milestone("fallback reset", control::now());
+                    ctl.publish();
+                }
             }
             if !playing && menu.heartbeat.unwrap_or(waiting).elapsed() > Duration::from_secs(30) {
                 return Err(io::Error::other("No launcher heartbeat").into());
@@ -443,22 +468,32 @@ impl Device<'_> {
                     menu.dirty = true;
                     continue;
                 }
-                let file = dlffile::open(self.menu_path)?;
-                drop(emu.take());
+                returning_in_place = emu.as_ref().is_some_and(odem::Odem::wii_rebooted);
+                if !returning_in_place {
+                    let file = dlffile::open(self.menu_path)?;
+                    drop(emu.take());
+                    emu = Some(switch(
+                        file,
+                        odem::Insertion::Launcher,
+                        self.reset,
+                        self.verbose,
+                        self.stop,
+                    )?);
+                }
                 reader = None;
                 active = None;
                 ctl.clear_run();
-                emu = Some(switch(
-                    file,
-                    odem::Insertion::Launcher,
-                    self.reset,
-                    self.verbose,
-                    self.stop,
-                )?);
                 ctl.reject_queued();
                 menu = Menu::default();
                 waiting = Instant::now();
-                ctl.milestone("reset", control::now());
+                ctl.milestone(
+                    if returning_in_place {
+                        "Wii Menu restart"
+                    } else {
+                        "reset"
+                    },
+                    control::now(),
+                );
                 ctl.publish();
                 continue;
             }
@@ -483,13 +518,22 @@ impl Device<'_> {
                 } else {
                     None
                 };
-                emu = Some(switch(
+                let launcher = if gc {
+                    None
+                } else {
+                    Some(dlffile::open(self.menu_path)?)
+                };
+                let game = switch(
                     disc.file,
                     odem::Insertion::Game,
                     self.reset,
                     self.verbose,
                     self.stop,
-                )?);
+                )?;
+                if let Some(file) = launcher {
+                    game.set_wii_launcher(file, package::PART as u64);
+                }
+                emu = Some(game);
                 active = Some((disc._image, build.upload));
                 ctl.reject_queued();
                 ctl.started(build.name, gc);

@@ -159,6 +159,8 @@ struct EmuState {
     cover_state_start: Option<Instant>,
     eject_requested: bool,
     wii_boot: WiiBoot,
+    launcher: Option<(DiscFile, u64)>,
+    partition_alias: Option<(u64, u64)>,
     error_code: u32,
     last_error: u32,
     cmd_buf: [u8; 12],
@@ -196,6 +198,8 @@ impl EmuState {
             cover_state_start: None,
             eject_requested: false,
             wii_boot: WiiBoot::default(),
+            launcher: None,
+            partition_alias: None,
             error_code: NO_ERROR,
             last_error: 0,
             cmd_buf: [0; 12],
@@ -223,6 +227,23 @@ impl EmuState {
             verbose: false,
             prefetch: None,
         }
+    }
+
+    fn observe_boot(&mut self, cmd: &[u8; 12]) -> Option<DiscFile> {
+        self.wii_boot.observe(cmd);
+        if !self.wii_boot.rebooted {
+            return None;
+        }
+        let (menu, partition) = self.launcher.take()?;
+        // IOS can reuse the game's partition offset instead of reading the table again.
+        if Some(*cmd) == self.wii_boot.partition {
+            self.partition_alias = Some((cmd_get_offset(cmd), partition));
+        }
+        self.disc_size = menu.get_size();
+        self.base_offset = 0;
+        self.prefetch = None;
+        self.seek_emulation = false;
+        Some(menu)
     }
 
     fn record_command(&mut self, opcode: u8) {
@@ -308,7 +329,14 @@ fn cmd_inquiry(state: &mut EmuState, di: &DiDevice, cmd: &[u8]) {
 fn cmd_read(state: &mut EmuState, cmd: &[u8]) {
     emu_log(state, "Read\n");
 
-    let addr = cmd_get_offset(cmd) + state.base_offset;
+    let mut addr = cmd_get_offset(cmd) + state.base_offset;
+    if let Some((cached, actual)) = state.partition_alias {
+        if cmd == WiiBoot::READS[2] {
+            state.partition_alias = None;
+        } else if addr >= cached {
+            addr = addr - cached + actual;
+        }
+    }
     let len = ((cmd[8] as u32) << 24)
         | ((cmd[9] as u32) << 16)
         | ((cmd[10] as u32) << 8)
@@ -1248,7 +1276,7 @@ fn emulator_thread(
     running: Arc<AtomicBool>,
     state: Arc<Mutex<EmuState>>,
     di: DiDevice,
-    disc: DiscFile,
+    mut disc: DiscFile,
     cover_delay: Duration,
 ) {
     let verbose = state.lock().unwrap().verbose;
@@ -1418,7 +1446,10 @@ fn emulator_thread(
             s.record_command(cmd[0]);
             let _ = di.ack_command();
             s.cmd_buf = cmd;
-            s.wii_boot.observe(&cmd);
+            if let Some(menu) = s.observe_boot(&cmd) {
+                disc = menu;
+                emu_log(&s, "Serving launcher during Wii reboot\n");
+            }
         }
 
         if s.read_remaining != 0 {
@@ -1461,6 +1492,10 @@ impl Odem {
 
     pub fn metrics(&self) -> Metrics {
         self.state.lock().unwrap().metrics
+    }
+
+    pub fn set_wii_launcher(&self, menu: DiscFile, partition: u64) {
+        self.state.lock().unwrap().launcher = Some((menu, partition));
     }
 
     pub fn wii_rebooted(&self) -> bool {
@@ -1580,6 +1615,39 @@ mod tests {
             boot.observe(&cmd);
         }
         assert!(boot.rebooted);
+    }
+
+    #[test]
+    fn home_return_serves_the_launcher_on_the_first_partition_read() -> crate::Result<()> {
+        let image = crate::image::Image::new()?;
+        std::fs::File::create(&image.path)?.set_len(0x300000)?;
+        let [id, header, table] = super::WiiBoot::READS;
+        let game = [0xa8, 0, 0, 0, 3, 0xe0, 0, 0, 0, 0, 2, 0xc0];
+        for trigger in [game, table] {
+            let mut s = EmuState::new();
+            s.launcher = Some((crate::dlffile::open(&image.path)?, 0x50000));
+            for cmd in [id, header, table, game, id, header, game] {
+                assert!(s.observe_boot(&cmd).is_none());
+            }
+            s.wii_boot.reset();
+            assert!(s.observe_boot(&id).is_none());
+            assert!(s.observe_boot(&header).is_none());
+            assert!(s.observe_boot(&trigger).is_some());
+            s.drive_state = DriveState::Ready;
+            super::cmd_read(&mut s, &trigger);
+            if trigger == game {
+                assert_eq!(s.read_addr, 0x50000);
+                let mut tmd = game;
+                tmd[7] = 0xb0;
+                assert!(s.observe_boot(&tmd).is_none());
+                super::cmd_read(&mut s, &tmd);
+                assert_eq!(s.read_addr, 0x502c0);
+            }
+            super::cmd_read(&mut s, &table);
+            assert_eq!(s.read_addr, 0x40000);
+            assert!(s.partition_alias.is_none());
+        }
+        Ok(())
     }
 
     #[test]
