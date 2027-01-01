@@ -12,11 +12,10 @@ const EXI_FX2_FIRMWARE: &str = "EXITOUSB_fx2.bin";
 const EXI_FX2_FIRMWARE_V2: &str = "MREXI_fx2.bin";
 const EXI_FPGA_FIRMWARE: &str = "EXITOUSB_fpga.bin";
 
-const FX2_REENUM_DELAY: Duration = Duration::from_secs(3);
-const FX2_REENUM_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const FX2_REENUM_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const FX2_REENUM_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn find_firmware_dir(explicit: Option<&Path>) -> Result<PathBuf> {
+pub fn find_firmware_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(dir) = explicit {
         if dir.is_dir() {
             return Ok(dir.to_path_buf());
@@ -60,17 +59,27 @@ fn load_firmware_file(dir: &Path, name: &str) -> Result<Vec<u8>> {
     })
 }
 
-fn wait_for_device_by_port(vid: u16, pid: u16, bus: u8, port_path: &[u8]) -> Result<()> {
-    let start = std::time::Instant::now();
-    thread::sleep(FX2_REENUM_DELAY);
+fn load_fx2(mut dev: usb::UsbDevice, data: &[u8]) -> Result<usb::UsbDevice> {
+    let (vid, pid, bus) = (dev.vid, dev.pid, dev.bus_number);
+    let port = dev.port_path.clone();
+    let revision = dev.bcd_device >> 8;
+    // EXI2 can disconnect before acknowledging the final CPU reset release.
+    match dev.download_fx2_firmware(data) {
+        Ok(()) | Err(NdevError::Usb(rusb::Error::NoDevice)) => {}
+        Err(e) => return Err(e),
+    }
+    drop(dev);
 
+    let start = std::time::Instant::now();
     while start.elapsed() < FX2_REENUM_TIMEOUT {
-        match usb::open_by_port_path(vid, pid, bus, port_path) {
-            Ok(_dev) => return Ok(()),
-            Err(_) => thread::sleep(FX2_REENUM_POLL_INTERVAL),
+        thread::sleep(FX2_REENUM_POLL_INTERVAL);
+        if let Ok(ready) = usb::open_by_port_path(vid, pid, bus, &port) {
+            // The bootloader can still be visible before USB re-enumeration.
+            if ready.bcd_device >> 8 == revision && !ready.needs_fx2_firmware() {
+                return Ok(ready);
+            }
         }
     }
-
     Err(NdevError::Other(
         "device did not re-enumerate after FX2 firmware upload".into(),
     ))
@@ -93,8 +102,6 @@ pub fn ensure_di_ready(
     }
 
     let mut dev = usb::open(NDEV_VID, NDEV_DI_PID, index)?;
-    let bus = dev.bus_number;
-    let port_path = dev.port_path.clone();
 
     if dev.needs_fx2_firmware() {
         info!("FX2 has no firmware (bcdDevice=0x{:04X}), uploading...", dev.bcd_device);
@@ -103,16 +110,7 @@ pub fn ensure_di_ready(
         }
 
         let fx2_data = load_firmware_file(&fw_dir, DI_FX2_FIRMWARE)?;
-        dev.download_fx2_firmware(&fx2_data)?;
-
-        if verbose {
-            eprintln!("FX2 firmware uploaded ({} bytes), waiting for re-enumeration...", fx2_data.len());
-        }
-        drop(dev);
-
-        wait_for_device_by_port(NDEV_VID, NDEV_DI_PID, bus, &port_path)?;
-
-        dev = usb::open_by_port_path(NDEV_VID, NDEV_DI_PID, bus, &port_path)?;
+        dev = load_fx2(dev, &fx2_data)?;
         if verbose {
             eprintln!("Device re-enumerated (bcdDevice=0x{:04X})", dev.bcd_device);
         }
@@ -152,9 +150,15 @@ pub fn ensure_exi_ready(
         eprintln!("Firmware directory: {}", fw_dir.display());
     }
 
-    let mut dev = usb::open(NDEV_VID, NDEV_EXI_PID, index)?;
-    let bus = dev.bus_number;
-    let port_path = dev.port_path.clone();
+    let dev = usb::open(NDEV_VID, NDEV_EXI_PID, index)?;
+    init_exi(dev, &fw_dir, verbose)
+}
+
+pub fn init_exi(
+    mut dev: usb::UsbDevice,
+    fw_dir: &Path,
+    verbose: bool,
+) -> Result<crate::exitousb::ExiDevice> {
     let hw_ver = exi_hw_version(dev.bcd_device);
 
     if dev.needs_fx2_firmware() {
@@ -166,17 +170,8 @@ pub fn ensure_exi_ready(
                       dev.bcd_device, hw_ver, fx2_name);
         }
 
-        let fx2_data = load_firmware_file(&fw_dir, fx2_name)?;
-        dev.download_fx2_firmware(&fx2_data)?;
-
-        if verbose {
-            eprintln!("EXI FX2 firmware uploaded ({} bytes), waiting for re-enumeration...", fx2_data.len());
-        }
-        drop(dev);
-
-        wait_for_device_by_port(NDEV_VID, NDEV_EXI_PID, bus, &port_path)?;
-
-        dev = usb::open_by_port_path(NDEV_VID, NDEV_EXI_PID, bus, &port_path)?;
+        let fx2_data = load_firmware_file(fw_dir, fx2_name)?;
+        dev = load_fx2(dev, &fx2_data)?;
         if verbose {
             eprintln!("EXI device re-enumerated (bcdDevice=0x{:04X})", dev.bcd_device);
         }
@@ -200,7 +195,7 @@ pub fn ensure_exi_ready(
                 eprintln!("EXI FPGA not programmed, uploading bitstream...");
             }
 
-            let fpga_data = load_firmware_file(&fw_dir, EXI_FPGA_FIRMWARE)?;
+            let fpga_data = load_firmware_file(fw_dir, EXI_FPGA_FIRMWARE)?;
             dev.program_fpga(&fpga_data)?;
 
             if verbose {
@@ -227,9 +222,14 @@ pub fn ensure_all_exi_ready(
         eprintln!("Found {} EXI device(s)", count);
     }
 
+    let fw_dir = find_firmware_dir(firmware_dir)?;
+    // Uploading the first bridge can change the USB index of the second.
+    let bridges: Vec<_> = (0..count)
+        .map(|i| usb::open(NDEV_VID, NDEV_EXI_PID, i))
+        .collect();
     let mut devices = Vec::new();
-    for i in 0..count {
-        match ensure_exi_ready(i, firmware_dir, verbose) {
+    for (i, bridge) in bridges.into_iter().enumerate() {
+        match bridge.and_then(|dev| init_exi(dev, &fw_dir, verbose)) {
             Ok(dev) => devices.push(dev),
             Err(e) => {
                 if verbose {

@@ -150,14 +150,14 @@ fn prepare(
 
 fn switch(
     file: dlffile::DiscFile,
+    insertion: odem::Insertion,
     reset: &ExiDevice,
     verbose: bool,
     stop: &AtomicBool,
 ) -> ndev::Result<odem::Odem> {
     file.print_disc_info();
-    let emu = odem::create_with_start(ditousb::open(0)?, file, verbose)?;
-    // ODEM holds the cover open for two seconds during insertion.
-    sleep(Duration::from_millis(2100));
+    let emu = odem::create_with_insertion(ditousb::open(0)?, file, verbose, insertion)?;
+    sleep(insertion.duration() + Duration::from_millis(100));
     if !stop.load(Ordering::Relaxed) {
         reset.console_reset()?;
         eprintln!("Reset sent. Serving selected image.");
@@ -277,7 +277,7 @@ fn main() -> ndev::Result<()> {
             }
         };
         if !retry.ready(kit, Instant::now()) && !manual {
-            sleep(Duration::from_millis(250));
+            sleep(Duration::from_millis(50));
             continue;
         }
         let Some(kit) = kit else {
@@ -356,30 +356,62 @@ impl Session<'_> {
             }
             label
         };
-        let emu = if attach {
+        let (emu, bridges) = if attach {
             if ctl.enabled() {
                 let di = ditousb::open(0)?;
                 ctl.status.hardware.bridges.push(describe(&di));
             }
-            None
+            (None, [ndev::exitousb::open(0)?, ndev::exitousb::open(1)?])
         } else {
-            // EXI2 can disconnect on the final firmware write before returning a handle.
-            drop(firmware::ensure_all_exi_ready(fw, verbose)?);
-            let di = firmware::ensure_di_ready(0, fw, verbose)?;
-            if ctl.enabled() {
-                ctl.status.hardware.bridges.push(describe(&di));
+            let dir = firmware::find_firmware_dir(fw)?;
+            // Claim both EXI ports before either firmware upload changes their USB indices.
+            let open = |i| ndev::usb::open(ndev::NDEV_VID, ndev::NDEV_EXI_PID, i);
+            let (a, b) = (open(0)?, open(1)?);
+            let init =
+                |dev| firmware::init_exi(dev, &dir, verbose).map(|bridge| (bridge, control::now()));
+            let (emu, bridges, mut times) = std::thread::scope(|scope| -> ndev::Result<_> {
+                let first = scope.spawn(|| init(a));
+                let second = scope.spawn(|| init(b));
+                let di = firmware::ensure_di_ready(0, Some(&dir), verbose)?;
+                let ready = control::now();
+                if ctl.enabled() {
+                    ctl.status.hardware.bridges.push(describe(&di));
+                }
+                // The cover animation only needs DI, not the EXI bridges.
+                let emu = odem::create_with_insertion(
+                    di,
+                    dlffile::open(&menu.path)?,
+                    verbose,
+                    odem::Insertion::Launcher,
+                )?;
+                let started = control::now();
+                let (a, ta) = first.join().expect("EXI setup thread panicked")?;
+                let (b, tb) = second.join().expect("EXI setup thread panicked")?;
+                let label = |dev: &ExiDevice| {
+                    if dev.usb.bcd_device == 0x0201 {
+                        "MrEXI ready"
+                    } else {
+                        "EXI2 ready"
+                    }
+                };
+                let times = [
+                    (ready, "DI ready"),
+                    (started, "disc emulation started"),
+                    (ta, label(&a)),
+                    (tb, label(&b)),
+                ];
+                Ok((emu, [a, b], times))
+            })?;
+            times.sort_unstable();
+            for (at, label) in times {
+                ctl.milestone(label, at);
             }
-            Some(odem::create_with_start(
-                di,
-                dlffile::open(&menu.path)?,
-                verbose,
-            )?)
+            (Some(emu), bridges)
         };
         // Firmware upload changes USB addresses, so monitor only the final set.
         let kit = connection::Kit::detect()?
             .filter(|kit| kit.ready)
             .ok_or(ndev::NdevError::NotFound)?;
-        let bridges = [ndev::exitousb::open(0)?, ndev::exitousb::open(1)?];
         let (menu_port, reset_port) =
             bridge_order(bridges.each_ref().map(|dev| dev.usb.bcd_device))?;
         if verbose {

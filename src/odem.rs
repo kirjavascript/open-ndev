@@ -1174,10 +1174,35 @@ pub fn create(di: ditousb::DiDevice, disc: DiscFile) -> Result<Odem> {
     create_with_start(di, disc, false)
 }
 
+#[derive(Clone, Copy)]
+pub enum Insertion {
+    Game,
+    Launcher,
+}
+
+impl Insertion {
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Game => Duration::from_secs(2),
+            // Allow the initial cover event (~200 ms) to clear before closing.
+            Self::Launcher => Duration::from_millis(300),
+        }
+    }
+}
+
 pub fn create_with_start(
     di: ditousb::DiDevice,
     disc: DiscFile,
     verbose: bool,
+) -> Result<Odem> {
+    create_with_insertion(di, disc, verbose, Insertion::Game)
+}
+
+pub fn create_with_insertion(
+    di: ditousb::DiDevice,
+    disc: DiscFile,
+    verbose: bool,
+    insertion: Insertion,
 ) -> Result<Odem> {
     let running = Arc::new(AtomicBool::new(true));
     let state = Arc::new(Mutex::new(EmuState::new()));
@@ -1190,7 +1215,7 @@ pub fn create_with_start(
     let state_clone = state.clone();
 
     let thread = thread::spawn(move || {
-        emulator_thread(running_clone, state_clone, di, disc);
+        emulator_thread(running_clone, state_clone, di, disc, insertion.duration());
     });
 
     Ok(Odem {
@@ -1223,6 +1248,7 @@ fn emulator_thread(
     state: Arc<Mutex<EmuState>>,
     di: DiDevice,
     disc: DiscFile,
+    cover_delay: Duration,
 ) {
     let verbose = state.lock().unwrap().verbose;
 
@@ -1295,7 +1321,7 @@ fn emulator_thread(
     if verbose {
         eprintln!("Simulating disc insert...");
     }
-    // The FPGA can signal events during the two-second cover animation.
+    // The FPGA can signal events during the cover animation.
     let _ = di.set_control(0x26);
     let start = Instant::now();
     let mut inserting = true;
@@ -1350,7 +1376,7 @@ fn emulator_thread(
             continue;
         }
 
-        if inserting && start.elapsed() >= Duration::from_secs(2) {
+        if inserting && start.elapsed() >= cover_delay {
             let _ = di.set_control(0x3E);
             inserting = false;
         }

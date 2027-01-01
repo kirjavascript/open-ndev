@@ -61,7 +61,11 @@ impl Retry {
         };
         if let Some((last, since)) = self.seen {
             if last == kit {
-                return now.duration_since(since) >= Duration::from_secs(1 << self.failures.min(3));
+                let delay = match self.failures {
+                    0 => Duration::from_millis(100),
+                    n => Duration::from_secs(1 << n.min(3)),
+                };
+                return now.duration_since(since) >= delay;
             }
             self.failures = 0;
         }
@@ -112,7 +116,12 @@ mod tests {
         let s = Duration::from_secs(1);
         assert!(!retry.ready(None, t));
         assert!(!retry.ready(kit, t));
-        assert!(retry.ready(kit, t + s));
+        assert!(!retry.ready(kit, t + Duration::from_millis(99)));
+        assert!(retry.ready(kit, t + Duration::from_millis(100)));
+        retry.failed(false);
+        assert!(!retry.ready(kit, t));
+        assert!(!retry.ready(kit, t + s));
+        assert!(retry.ready(kit, t + s * 2));
         for _ in 0..6 {
             retry.failed(false);
             assert!(!retry.ready(kit, t));
@@ -121,7 +130,7 @@ mod tests {
         assert!(retry.ready(kit, t + s * 8));
         assert!(!retry.ready(None, t + s * 9));
         assert!(!retry.ready(kit, t + s * 10));
-        assert!(retry.ready(kit, t + s * 11));
+        assert!(retry.ready(kit, t + s * 10 + Duration::from_millis(100)));
         let changed = Kit::from_devices(vec![DI, A, (NDEV_EXI_PID, (1, 9), false)]);
         assert!(!retry.ready(changed, t + s * 12));
         assert!(retry.ready(changed, t + s * 13));

@@ -448,7 +448,13 @@ impl Device<'_> {
                 reader = None;
                 active = None;
                 ctl.clear_run();
-                emu = Some(switch(file, self.reset, self.verbose, self.stop)?);
+                emu = Some(switch(
+                    file,
+                    odem::Insertion::Launcher,
+                    self.reset,
+                    self.verbose,
+                    self.stop,
+                )?);
                 ctl.reject_queued();
                 menu = Menu::default();
                 waiting = Instant::now();
@@ -477,7 +483,13 @@ impl Device<'_> {
                 } else {
                     None
                 };
-                emu = Some(switch(disc.file, self.reset, self.verbose, self.stop)?);
+                emu = Some(switch(
+                    disc.file,
+                    odem::Insertion::Game,
+                    self.reset,
+                    self.verbose,
+                    self.stop,
+                )?);
                 active = Some((disc._image, build.upload));
                 ctl.reject_queued();
                 ctl.started(build.name, gc);
