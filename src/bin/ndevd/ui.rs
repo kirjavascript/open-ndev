@@ -55,7 +55,10 @@ const FONT: [[u8; 5]; 39] = [
 ];
 
 pub fn scroll(first: usize, selected: usize, count: usize) -> usize {
-    first.min(selected).min(count.saturating_sub(ROWS)).max((selected + 1).saturating_sub(ROWS))
+    first
+        .min(selected)
+        .min(count.saturating_sub(ROWS))
+        .max((selected + 1).saturating_sub(ROWS))
 }
 
 pub fn hit(first: usize, count: usize, (x, y): (u16, u16)) -> Option<usize> {
@@ -65,10 +68,20 @@ pub fn hit(first: usize, count: usize, (x, y): (u16, u16)) -> Option<usize> {
 }
 
 pub fn jump(at: usize, count: usize, pressed: u32) -> Option<usize> {
-    if count <= ROWS {return None;}
+    if count <= ROWS {
+        return None;
+    }
     match pressed & 0x60 {
-        0x40 => Some(if at == 0 {count - 1} else {at.saturating_sub(ROWS)}),
-        0x20 => Some(if at + 1 == count {0} else {(at + ROWS).min(count - 1)}),
+        0x40 => Some(if at == 0 {
+            count - 1
+        } else {
+            at.saturating_sub(ROWS)
+        }),
+        0x20 => Some(if at + 1 == count {
+            0
+        } else {
+            (at + ROWS).min(count - 1)
+        }),
         _ => None,
     }
 }
@@ -184,22 +197,22 @@ impl Frame {
         if title.len() > 34 {
             title.replace_range(31.., "...");
         }
-        let (label, accent) = match (missing,item.kind) {
-            (Some(slot),_) => (format!("IOS{slot}"),color(100,90,192)),
-            (_,"WII") => (item.kind.into(),color(104,163,75)),
-            (_,"GC") => (item.kind.into(),color(95,171,147)),
-            (_,"HBC") => (item.kind.into(),color(98,185,77)),
-            _ => (item.kind.into(),color(109,107,82)),
+        let (label, accent) = match (missing, item.kind) {
+            (Some(slot), _) => (format!("IOS{slot}"), color(100, 90, 192)),
+            (_, "WII") => (item.kind.into(), color(104, 163, 75)),
+            (_, "GC") => (item.kind.into(), color(95, 171, 147)),
+            (_, "HBC") => (item.kind.into(), color(98, 185, 77)),
+            _ => (item.kind.into(), color(109, 107, 82)),
         };
         if selected {
-            self.rect(36,y,556,HEIGHT,6,INK);
-            self.rect(36,y+2,6,HEIGHT-4,2,AQUA);
-            self.command(0x30000,52,y+8,16,14,AQUA);
-            self.0.extend_from_slice(&[127,62,62,28,28,8,0,0]);
+            self.rect(36, y, 556, HEIGHT, 6, INK);
+            self.rect(36, y + 2, 6, HEIGHT - 4, 2, AQUA);
+            self.command(0x30000, 52, y + 8, 16, 14, AQUA);
+            self.0.extend_from_slice(&[127, 62, 62, 28, 28, 8, 0, 0]);
         }
-        self.text(76,y+8,&title,if selected {WHITE}else{INK});
-        self.rect(486,y+4,96,22,6,accent);
-        self.text(534 - label.len() as u16 * 6,y+8,&label,WHITE);
+        self.text(76, y + 8, &title, if selected { WHITE } else { INK });
+        self.rect(486, y + 4, 96, 22, 6, accent);
+        self.text(534 - label.len() as u16 * 6, y + 8, &label, WHITE);
     }
 }
 
@@ -259,20 +272,27 @@ pub fn draw(
         }
     }
     let count = entries.len();
-    let counter = format!("{} / {}", if count == 0 {0} else {selected + 1}, count);
-    ui.text(604 - 12 * counter.len() as u16,39,&counter,SLATE);
+    let counter = format!("{} / {}", if count == 0 { 0 } else { selected + 1 }, count);
+    ui.text(604 - 12 * counter.len() as u16, 39, &counter, SLATE);
     let height = HEIGHT * ROWS as u16;
-    ui.rect(32,TOP-4,564,height+8,10,WHITE);
-    for (i,item) in entries.iter().skip(first).take(ROWS).enumerate() {
+    ui.rect(32, TOP - 4, 564, height + 8, 10, WHITE);
+    for (i, item) in entries.iter().skip(first).take(ROWS).enumerate() {
         let y = TOP + HEIGHT * i as u16;
-        if i%2==1 {ui.rect(36,y,556,HEIGHT,4,color(226,133,124));}
-        ui.row(y,item,first+i==selected,super::verify::missing(item.ios,installed));
+        if i % 2 == 1 {
+            ui.rect(36, y, 556, HEIGHT, 4, color(226, 133, 124));
+        }
+        ui.row(
+            y,
+            item,
+            first + i == selected,
+            super::verify::missing(item.ios, installed),
+        );
     }
-    if count>ROWS {
+    if count > ROWS {
         let thumb = ((height as usize * ROWS / count) as u16).max(12);
-        let offset = ((height-thumb) as usize * first / (count-ROWS)) as u16;
-        ui.rect(602,TOP,6,height,2,LINE);
-        ui.rect(602,TOP+offset,6,thumb,2,AQUA);
+        let offset = ((height - thumb) as usize * first / (count - ROWS)) as u16;
+        ui.rect(602, TOP, 6, height, 2, LINE);
+        ui.rect(602, TOP + offset, 6, thumb, 2, AQUA);
     }
     ui.rect(0, 400, 640, 80, 0, WHITE);
     ui.rect(0, 398, 640, 2, 0, AQUA);
@@ -290,9 +310,9 @@ pub fn draw(
     } else {
         ui.text(44, 426, "D-PAD", INK);
         ui.text(116, 426, "BROWSE", SLATE);
-        if count>ROWS {
-            ui.text(230,426,"-/+  L/R",INK);
-            ui.text(338,426,"JUMP 10",SLATE);
+        if count > ROWS {
+            ui.text(230, 426, "-/+  L/R", INK);
+            ui.text(338, 426, "JUMP 10", SLATE);
         }
         ui.rect(464, 416, 34, 34, 16, AQUA);
         ui.text(476, 426, "A", WHITE);

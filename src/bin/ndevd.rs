@@ -194,7 +194,7 @@ fn main() -> ndev::Result<()> {
     let mut preview = None;
     let mut http = None;
     let mut origin = None;
-    let usage = "Usage: ndevd [--attach | --preview <tile>] [--http 127.0.0.1:8080 [--origin https://host]] [-v] [--stock-fw] [-f firmware] [--hbc hbc-launch.dol] <folder>";
+    let usage = "Usage: ndevd [--attach | --preview <index>] [--http 127.0.0.1:8080 [--origin https://host]] [-v] [--stock-fw] [-f firmware] [--hbc hbc-launch.dol] <folder>";
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -240,16 +240,23 @@ fn main() -> ndev::Result<()> {
     let mut library = Library::new(dir.clone(), hbc)?;
     let entries = &library.entries;
     eprintln!("{} entries in {}", entries.len(), dir.display());
-    if let Some(tile) = preview {
-        if tile >= entries.len() || std::io::IsTerminal::is_terminal(&io::stdout()) {
+    if let Some(index) = preview {
+        if index >= entries.len() || std::io::IsTerminal::is_terminal(&io::stdout()) {
             return Err(io::Error::other(
-                "Pipe --preview to the preview renderer and specify a zero-based tile index",
+                "Pipe --preview to the preview renderer and specify a zero-based entry index",
             )
             .into());
         }
         io::Write::write_all(
             &mut io::stdout(),
-            &ui::draw(entries, tile, None, None, None),
+            &ui::draw(
+                entries,
+                index,
+                ui::scroll(0, index, entries.len()),
+                None,
+                None,
+                None,
+            ),
         )?;
         return Ok(());
     }
@@ -500,16 +507,17 @@ mod tests {
     }
 
     #[test]
-    fn pointer_is_checked_and_only_hits_populated_tiles_on_the_current_page() {
+    fn pointer_only_hits_visible_rows() {
         let mut data = header(REPORT, 1, 0x100, 3, 1, 0x80e60056, 0);
         let point = report(&data).unwrap().pointer.unwrap();
         assert_eq!(point, (230, 86));
-        assert_eq!(ui::hit(0, 8, point), Some(1));
-        assert_eq!(ui::hit(6, 8, point), Some(7));
-        assert_eq!(ui::hit(6, 7, point), None);
-        assert_eq!(ui::hit(0, 8, (216, 86)), None);
-        assert_eq!(ui::hit(0, 8, (36, 222)), None);
-        assert_eq!(ui::hit(0, 8, (603, 373)), Some(5));
+        assert_eq!(ui::hit(0, 8, point), Some(0));
+        assert_eq!(ui::hit(6, 18, point), Some(6));
+        assert_eq!(ui::hit(0, 7, (36, 294)), None);
+        assert_eq!(ui::hit(0, 20, (602, 124)), None);
+        assert_eq!(ui::hit(0, 20, (36, 83)), None);
+        assert_eq!(ui::hit(6, 20, (591, 383)), Some(15));
+        assert_eq!(ui::hit(6, 20, (591, 384)), None);
         data[21] ^= 1;
         assert!(report(&data).is_none());
         for bad in [1, 0x82800000, 0x800001e0] {
@@ -518,25 +526,28 @@ mod tests {
     }
 
     #[test]
-    fn page_turns_wrap_and_clamp_on_a_partial_page() {
-        assert_eq!(ui::turn_page(2, 16, 0x20), Some(8));
-        assert_eq!(ui::turn_page(8, 16, 0x40), Some(2));
-        assert_eq!(ui::turn_page(5, 16, 0x40), Some(15));
-        assert_eq!(ui::turn_page(15, 16, 0x20), Some(3));
-        assert_eq!(ui::turn_page(11, 16, 0x20), Some(15));
-        assert_eq!(ui::turn_page(3, 6, 0x20), None);
-        assert_eq!(ui::turn_page(3, 12, 0x60), None);
-        assert_eq!(ui::turn_page(3, 12, 0), None);
+    fn jumps_move_ten_rows_and_stop_at_the_ends_before_wrapping() {
+        assert_eq!(ui::jump(2, 16, 0x20), Some(12));
+        assert_eq!(ui::jump(12, 16, 0x40), Some(2));
+        assert_eq!(ui::jump(0, 16, 0x40), Some(15));
+        assert_eq!(ui::jump(15, 16, 0x20), Some(0));
+        assert_eq!(ui::jump(11, 16, 0x20), Some(15));
+        assert_eq!(ui::jump(3, 16, 0x40), Some(0));
+        assert_eq!(ui::jump(3, 10, 0x20), None);
+        assert_eq!(ui::jump(3, 12, 0x60), None);
     }
 
     #[test]
-    fn navigation_wraps_and_keeps_partial_pages_in_bounds() {
-        assert_eq!(ui::navigate(0, 11, 1), 10);
-        assert_eq!(ui::navigate(10, 11, 2), 0);
-        assert_eq!(ui::navigate(8, 11, 4), 8);
-        assert_eq!(ui::navigate(7, 11, 4), 10);
-        assert_eq!(ui::navigate(6, 11, 8), 3);
-        assert_eq!(ui::navigate(0, 1, 1), 0);
+    fn scrolling_keeps_the_selection_visible_after_wrap_and_rescan() {
+        assert_eq!(ui::navigate(0, 11, 8), 10);
+        assert_eq!(ui::navigate(10, 11, 4), 0);
+        assert_eq!(ui::navigate(7, 11, 4), 8);
+        assert_eq!(ui::navigate(6, 11, 8), 5);
+        assert_eq!(ui::scroll(0, 10, 21), 1);
+        assert_eq!(ui::scroll(1, 9, 21), 1);
+        assert_eq!(ui::scroll(11, 0, 21), 0);
+        assert_eq!(ui::scroll(11, 5, 6), 0);
+        assert_eq!(ui::scroll(11, 0, 0), 0);
     }
 
     #[test]
@@ -561,8 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn longest_executable_page_fits_the_client() {
-        let entries: Vec<_> = (0..6)
+    fn longest_list_fits_the_client() {
+        let entries: Vec<_> = (0..20)
             .map(|_| Entry {
                 path: PathBuf::new(),
                 gc: false,
@@ -571,7 +582,14 @@ mod tests {
                 label: "X".repeat(39),
             })
             .collect();
-        let data = ui::draw(&entries, 0, Some("FAILED - CHECK HOST"), Some((1, 4)), None);
+        let data = ui::draw(
+            &entries,
+            0,
+            0,
+            Some("FAILED - CHECK HOST"),
+            Some((1, 4)),
+            None,
+        );
         assert!(data.len().next_multiple_of(32) <= MAX_FRAME);
         assert_eq!(data.len() % 4, 0);
     }

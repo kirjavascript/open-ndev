@@ -61,6 +61,8 @@ struct Menu {
     frame: u32,
     held: u32,
     selected: usize,
+    first: usize,
+    parked: Option<(u16, u16)>,
     dirty: bool,
     footer: Option<String>,
     progress: Option<image::Progress>,
@@ -148,9 +150,21 @@ impl Menu {
             return Ok(None);
         }
         let count = lib.entries.len();
-        let next = match (ui::turn_page(self.selected, count, pressed), input.pointer) {
-            (Some(i), _) => i,
-            (None, Some(point)) => match ui::hit(self.selected, count, point) {
+        // Ignore IR jitter after a jump until the player moves the pointer.
+        if !matches!((self.parked, input.pointer), (Some((x, y)), Some((a, b)))
+            if x.abs_diff(a) <= 16 && y.abs_diff(b) <= 16)
+        {
+            self.parked = None;
+        }
+        let pointer = input.pointer.filter(|_| self.parked.is_none());
+        let next = match (ui::jump(self.selected, count, pressed), pointer) {
+            (Some(i), _) => {
+                self.parked = input.pointer;
+                let row = self.selected.saturating_sub(self.first);
+                self.first = i.saturating_sub(row);
+                i
+            }
+            (None, Some(point)) => match ui::hit(self.first, count, point) {
                 Some(i) => i,
                 None => return Ok(None),
             },
@@ -188,9 +202,11 @@ impl Menu {
         }
         let commands = if self.dirty {
             self.dirty = false;
+            self.first = ui::scroll(self.first, self.selected, lib.entries.len());
             ui::draw(
                 &lib.entries,
                 self.selected,
+                self.first,
                 self.footer.as_deref(),
                 ctl.status.hardware.battery,
                 slots,

@@ -43,12 +43,12 @@ Connect all three NDEV USB cables and run:
 
     target/release/ndevd -f firmware ~/Downloads/ndev
 
-You can start the host or the NDEV first. Leave `ndevd` running. It watches the games folder and reconnects automatically after a power cycle. It returns to the launcher, not the previous game.
+You can start the host or the NDEV first. Leave `ndevd` running. It watches the games folder and reconnects automatically after a power cycle. 
 
-- **Browse:** use a paired Wii Remote or a GameCube controller in port 1. Use the D-pad or point with a powered sensor bar. Change pages with **− / +** or **L / R**.
+- **Browse:** use a paired Wii Remote or a GameCube controller in port 1. Use the D-pad or point with a powered sensor bar. In lists longer than 10 rows, jump 10 entries with **− / +** or **L / R**.
 - **Launch:** press **A**. A red IOS label means the game needs an IOS that isn't installed. Press **B** to cancel a warning.
 - **Return:** save first, then press **Eject** or choose **HOME → Wii Menu** in supported Wii games. From Linux, use `kill -USR1 <pid>`. **Ctrl+C** stops the daemon.
-- **Homebrew:** name GameCube executables `*.gc.dol`. Other DOLs and ELFs run in Wii mode. Use `--hbc /path/to/hbc-launch.dol` for a Homebrew Channel tile.
+- **Homebrew:** name GameCube executables `*.gc.dol`. Other DOLs and ELFs run in Wii mode. Use `--hbc /path/to/hbc-launch.dol` for a Homebrew Channel entry.
 - **Dashboard:** add `--http 127.0.0.1:8080` and open [localhost](http://127.0.0.1:8080) to upload builds, verify discs or control the launcher. See [HTTP API and phone access](dashboard.md).
 
 If you have boot problems, start `ndevd` with `--stock-fw` and hard power cycle the NDEV. This uploads the FX2 files unchanged and restores the original 50 ms USB polling interval. It also works with `ndev-run`, `ndev-odem`, `ndev-ctl` and `ndev-debug`. Unlike `--no-fw`, it still initialises the hardware.
